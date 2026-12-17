@@ -1,0 +1,12 @@
+schema: spec-driven
+
+context: |
+  Language: Russian
+  All artifacts must be written in Russian.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+skillsScope: project
+
+rules:
+  specs:
+    - В спеках должны быть только основные пользовательские истории и наблюдаемое поведение; не описывай, как именно это реализовать (пути, форматы хранения, API, библиотеки, системные вызовы, ключи и имена полей, тайминги и детали раскладки), если только это не является важным для пользователя наблюдаемым поведением.

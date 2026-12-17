@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Update Rust
+        run: rustup update stable && rustup default stable
+      - name: Test
+        run: cargo test --locked --verbose
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Test install and uninstall
+        run: |
+          DEST=$(mktemp -d)
+          make install BINDIR="$DEST/bin" XDG_DATA_HOME="$DEST/share"
+          test -x "$DEST/bin/health-widget"
+          test -f "$DEST/share/applications/health-widget.desktop"
+          "$DEST/bin/health-widget" --version
+          make uninstall BINDIR="$DEST/bin" XDG_DATA_HOME="$DEST/share"
+          test ! -e "$DEST/bin/health-widget"

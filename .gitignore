@@ -1,0 +1,12 @@
+/target/
+*.swp
+*~
+.DS_Store
+.env
+config.json
+*.tmp
+.env.*
+*.pem
+*.key
+credentials*
+*.p12

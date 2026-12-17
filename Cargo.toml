@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "health-widget"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal system health widget for Linux (X11 / XWayland)"
+
+[[bin]]
+name = "health-widget"
+path = "src/main.rs"
+
+[dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "randr"] }
+ab_glyph = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Health Widget
+Name[ru]=Health Widget
+Comment=Minimal system health widget
+Comment[ru]=Минималистичный виджет состояния системы
+Exec=@EXEC@ --settings
+Icon=health-widget
+Terminal=false
+Categories=Utility;
+StartupNotify=false
