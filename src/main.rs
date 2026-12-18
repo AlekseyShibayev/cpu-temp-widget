@@ -980,6 +980,9 @@ impl App {
     }
 
     fn redraw_widget(&mut self, idx: usize) {
+        if self.widgets_hidden {
+            return;
+        }
         let Some(wc) = self.cfg.widgets.get(idx).cloned() else {
             return;
         };
@@ -1100,6 +1103,9 @@ impl App {
 
     fn apply_config_to_widgets(&mut self, now: f64) {
         self.sync_widgets();
+        if self.widgets_hidden {
+            return;
+        }
         self.refresh_temperature_readings(now);
         let count = self.widgets.len();
         for i in 0..count {
@@ -4449,6 +4455,20 @@ fn image_rows_per_request(max_request_bytes: usize, width: u32) -> usize {
     max_request_bytes.saturating_sub(PUT_IMAGE_HEADER) / stride
 }
 
+fn poll_timeout_ms(deadline: f64, now: f64) -> i32 {
+    let delta = (deadline - now).max(0.0);
+    let ms = (delta * 1000.0).ceil();
+    if ms >= i32::MAX as f64 {
+        i32::MAX
+    } else {
+        ms as i32
+    }
+}
+
+fn should_update_readings(widgets_hidden: bool, now: f64, next_tick: f64) -> bool {
+    !widgets_hidden && now >= next_tick
+}
+
 fn update_debounced_field<T: PartialEq + Copy>(
     persisted: T,
     parsed: Option<T>,
@@ -5571,16 +5591,15 @@ impl App {
     fn toggle_widgets_visibility(&mut self) {
         if self.widgets_hidden {
             self.widgets_hidden = false;
-            for w in &self.widgets {
-                let _ = self.conn.map_window(w.win);
-                self.set_above(w.win);
-            }
-            if let Some(s) = self.settings.as_ref() {
-                self.raise_window(s.win);
-            }
+            let now = self.start.elapsed().as_secs_f64();
+            self.apply_config_to_widgets(now);
+            self.next_tick = now + 1.0;
         } else {
             self.cancel_drag();
             self.widgets_hidden = true;
+            self.next_tick = f64::INFINITY;
+            self.load_reader = LoadReader::new();
+            self.network_reader = NetworkReader::new();
             for w in &self.widgets {
                 let _ = self.conn.unmap_window(w.win);
             }
@@ -5705,12 +5724,11 @@ impl App {
         for pending in &self.pending_ipc {
             next = next.min(pending.deadline);
         }
-        let delta = (next - now).max(0.0);
-        ((delta * 1000.0).ceil() as i32).clamp(0, 1000)
+        poll_timeout_ms(next, now)
     }
 
     fn tick(&mut self, now: f64) {
-        if now >= self.next_tick {
+        if should_update_readings(self.widgets_hidden, now, self.next_tick) {
             self.update_readings(now);
             self.next_tick = now + 1.0;
         }
@@ -6300,5 +6318,20 @@ mod tests {
         assert_eq!(pm[0], 24);
         assert_eq!(pm[1], 16);
         assert_eq!(pm[2], 8);
+    }
+
+    #[test]
+    fn hidden_widgets_do_not_poll_readings() {
+        assert!(!should_update_readings(true, 100.0, 50.0));
+        assert!(!should_update_readings(false, 100.0, 101.0));
+        assert!(should_update_readings(false, 100.0, 100.0));
+    }
+
+    #[test]
+    fn infinite_tick_timeout_does_not_wake_every_second() {
+        assert_eq!(poll_timeout_ms(f64::INFINITY, 100.0), i32::MAX);
+        assert_eq!(poll_timeout_ms(100.5, 100.0), 500);
+        assert_eq!(poll_timeout_ms(101.0, 100.0), 1000);
+        assert_eq!(poll_timeout_ms(99.0, 100.0), 0);
     }
 }
