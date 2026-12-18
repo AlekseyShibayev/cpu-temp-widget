@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -4520,35 +4520,86 @@ fn parse_ipc_settings_request(buf: &[u8]) -> Option<bool> {
 fn acquire_instance() -> Result<(File, UnixListener, PathBuf), i32> {
     let env: HashMap<String, String> = std::env::vars().collect();
     let dir = core::lock_directory(&env);
-    if let Err(err) = fs::create_dir_all(&dir) {
+    acquire_instance_in(&dir)
+}
+
+fn acquire_instance_in(dir: &Path) -> Result<(File, UnixListener, PathBuf), i32> {
+    use std::os::unix::fs::MetadataExt;
+    if let Err(err) = core::prepare_instance_dir(dir) {
         eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
         return Err(1);
     }
-    let _ = fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     let lock_path = dir.join("instance.lock");
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&lock_path)
         .map_err(|err| {
             eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
             1
         })?;
+    let lock_meta = file.metadata().map_err(|err| {
+        eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
+        1
+    })?;
+    if !lock_meta.is_file() || lock_meta.uid() != unsafe { libc::geteuid() } {
+        eprintln!("health-widget: {}", tr(true, LOCK_ERROR));
+        return Err(1);
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|err| {
+            eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
+            1
+        })?;
     let fd = file.as_raw_fd();
-    let lock_result = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
-    if lock_result != 0 {
-        // Another instance holds the lock.
-        return Err(0);
+    loop {
+        let lock_result = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+        if lock_result == 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        match err.kind() {
+            std::io::ErrorKind::Interrupted => continue,
+            std::io::ErrorKind::WouldBlock => return Err(0),
+            _ => {
+                eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
+                return Err(1);
+            }
+        }
     }
     let socket_path = dir.join("instance.sock");
-    let _ = fs::remove_file(&socket_path);
+    if let Err(err) = core::remove_stale_socket(&socket_path) {
+        eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
+        return Err(1);
+    }
+    let dir_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|err| {
+            eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
+            1
+        })?;
     let listener = UnixListener::bind(&socket_path).map_err(|err| {
         eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
         1
     })?;
-    let _ = fs::set_permissions(&socket_path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    let chmod_result = unsafe {
+        libc::fchmodat(
+            dir_file.as_raw_fd(),
+            c"instance.sock".as_ptr(),
+            0o600,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if chmod_result != 0 {
+        let err = std::io::Error::last_os_error();
+        eprintln!("health-widget: {}: {}", tr(true, LOCK_ERROR), err);
+        return Err(1);
+    }
     listener.set_nonblocking(true).ok();
     Ok((file, listener, socket_path))
 }
@@ -6262,6 +6313,69 @@ mod tests {
         assert_eq!(parse_ipc_settings_request(b"settings\n"), Some(true));
         assert_eq!(parse_ipc_settings_request(b"settings\r\n"), Some(true));
         assert_eq!(parse_ipc_settings_request(b"quit\n"), Some(false));
+    }
+
+    #[test]
+    fn acquire_instance_enforces_private_lock_and_socket() {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+        let tmp = std::env::temp_dir().join(format!(
+            "health-widget-instance-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let dir = tmp.join("runtime/health-widget");
+        let lock_path = dir.join("instance.lock");
+        let socket_path = dir.join("instance.sock");
+
+        let (lock, listener, socket) = acquire_instance_in(&dir).unwrap();
+        assert_eq!(
+            fs::metadata(&lock_path).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        assert_eq!(socket, socket_path);
+        let socket_meta = fs::symlink_metadata(&socket_path).unwrap();
+        assert!(socket_meta.file_type().is_socket());
+        assert_eq!(socket_meta.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(acquire_instance_in(&dir).err(), Some(0));
+        drop(listener);
+        drop(lock);
+
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let (lock, listener, _) = acquire_instance_in(&dir).unwrap();
+        assert_eq!(
+            fs::metadata(&lock_path).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        drop(listener);
+        drop(lock);
+
+        fs::remove_file(&lock_path).unwrap();
+        let target = tmp.join("target");
+        fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, &lock_path).unwrap();
+        assert_eq!(acquire_instance_in(&dir).err(), Some(1));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        assert!(fs::symlink_metadata(&lock_path).unwrap().file_type().is_symlink());
+        fs::remove_file(&lock_path).unwrap();
+
+        fs::create_dir(&lock_path).unwrap();
+        assert_eq!(acquire_instance_in(&dir).err(), Some(1));
+        assert!(lock_path.is_dir());
+        fs::remove_dir(&lock_path).unwrap();
+
+        fs::remove_file(&socket_path).unwrap();
+        fs::write(&socket_path, "keep").unwrap();
+        assert_eq!(acquire_instance_in(&dir).err(), Some(1));
+        assert_eq!(fs::read_to_string(&socket_path).unwrap(), "keep");
+        assert_eq!(
+            fs::metadata(&lock_path).unwrap().uid(),
+            unsafe { libc::geteuid() }
+        );
+        fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
