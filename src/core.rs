@@ -231,6 +231,37 @@ impl RamUnit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkUnit {
+    Mbit,
+    Mbyte,
+}
+
+impl NetworkUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NetworkUnit::Mbit => "mbit",
+            NetworkUnit::Mbyte => "mbyte",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "mbit" => Some(NetworkUnit::Mbit),
+            "mbyte" => Some(NetworkUnit::Mbyte),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NetworkUnit::Mbit => "Mbit/s",
+            NetworkUnit::Mbyte => "MB/s",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WidgetConfig {
     #[serde(rename = "type")]
@@ -248,6 +279,7 @@ pub struct WidgetConfig {
     pub ram_show_unit: bool,
     #[serde(rename = "interface")]
     pub network_interface: String,
+    pub network_unit: NetworkUnit,
     pub network_show_unit: bool,
     #[serde(rename = "arrows")]
     pub network_arrows: bool,
@@ -273,6 +305,7 @@ impl WidgetConfig {
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
             network_interface: String::new(),
+            network_unit: NetworkUnit::Mbit,
             network_show_unit: true,
             network_arrows: true,
             network_arrow_style: ArrowStyle::Classic,
@@ -294,6 +327,7 @@ impl WidgetConfig {
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
             network_interface: String::new(),
+            network_unit: NetworkUnit::Mbit,
             network_show_unit: true,
             network_arrows: true,
             network_arrow_style: ArrowStyle::Classic,
@@ -315,6 +349,7 @@ impl WidgetConfig {
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
             network_interface: String::new(),
+            network_unit: NetworkUnit::Mbit,
             network_show_unit: true,
             network_arrows: true,
             network_arrow_style: ArrowStyle::Classic,
@@ -336,6 +371,7 @@ impl WidgetConfig {
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
             network_interface: String::new(),
+            network_unit: NetworkUnit::Mbit,
             network_show_unit: true,
             network_arrows: true,
             network_arrow_style: ArrowStyle::Classic,
@@ -357,6 +393,7 @@ impl WidgetConfig {
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
             network_interface: default_network_interface(),
+            network_unit: NetworkUnit::Mbit,
             network_show_unit: true,
             network_arrows: true,
             network_arrow_style: ArrowStyle::Classic,
@@ -925,6 +962,7 @@ impl NetworkReader {
 
 pub fn format_network_speed(
     rates: Option<(f64, f64)>,
+    unit: NetworkUnit,
     show_unit: bool,
     arrows: bool,
     arrow_style: ArrowStyle,
@@ -934,9 +972,13 @@ pub fn format_network_speed(
     };
     let rx = if rx_bps.is_finite() { rx_bps.max(0.0) } else { 0.0 };
     let tx = if tx_bps.is_finite() { tx_bps.max(0.0) } else { 0.0 };
-    let rx_num = format!("{:.2}", rx / 1_000_000.0);
-    let tx_num = format!("{:.2}", tx / 1_000_000.0);
-    let unit_label = "Mbit/s";
+    let divisor = match unit {
+        NetworkUnit::Mbit => 1_000_000.0,
+        NetworkUnit::Mbyte => 8_000_000.0,
+    };
+    let rx_num = format!("{:.2}", rx / divisor);
+    let tx_num = format!("{:.2}", tx / divisor);
+    let unit_label = unit.label();
     let rx_value = if show_unit {
         format!("{} {}", rx_num, unit_label)
     } else {
@@ -1038,6 +1080,14 @@ fn parse_widget_config(obj: &serde_json::Map<String, Value>, kind: WidgetType) -
             if let Some(Value::String(interface)) = obj.get("interface") {
                 if let Some(interface) = normalize_network_interface(interface) {
                     widget.network_interface = interface;
+                }
+            }
+            let unit_value = obj
+                .get("network_unit")
+                .or_else(|| obj.get("unit"));
+            if let Some(Value::String(unit)) = unit_value {
+                if let Some(unit) = NetworkUnit::parse(unit) {
+                    widget.network_unit = unit;
                 }
             }
             let show_unit_value = obj.get("network_show_unit").or_else(|| obj.get("show_unit"));
@@ -1334,7 +1384,10 @@ pub fn save_config(path: &Path, cfg: &Config) -> std::io::Result<()> {
                     Some(widget.ram_unit.as_str()),
                     Some(widget.ram_show_unit),
                 ),
-                WidgetType::Network => (None, Some(widget.network_show_unit)),
+                WidgetType::Network => (
+                    Some(widget.network_unit.as_str()),
+                    Some(widget.network_show_unit),
+                ),
                 WidgetType::Temperature | WidgetType::Load | WidgetType::Custom => (None, None),
             };
             let interface = match widget.kind {
@@ -3473,20 +3526,32 @@ mod tests {
     fn network_formatting_and_arrows() {
         let rates = Some((2_000_000.0, 7_000_000.0));
         assert_eq!(
-            format_network_speed(rates, true, true, ArrowStyle::Classic),
+            format_network_speed(rates, NetworkUnit::Mbit, true, true, ArrowStyle::Classic),
             "↓ 2.00 Mbit/s ↑ 7.00 Mbit/s"
         );
         assert_eq!(
-            format_network_speed(rates, true, false, ArrowStyle::Triangle),
+            format_network_speed(rates, NetworkUnit::Mbit, true, false, ArrowStyle::Triangle),
             "2.00 Mbit/s 7.00 Mbit/s"
         );
         assert_eq!(
-            format_network_speed(rates, false, true, ArrowStyle::Classic),
+            format_network_speed(rates, NetworkUnit::Mbit, false, true, ArrowStyle::Classic),
             "↓ 2.00 ↑ 7.00"
         );
         assert_eq!(
-            format_network_speed(rates, false, false, ArrowStyle::Classic),
+            format_network_speed(rates, NetworkUnit::Mbit, false, false, ArrowStyle::Classic),
             "2.00 7.00"
+        );
+        assert_eq!(
+            format_network_speed(rates, NetworkUnit::Mbyte, true, true, ArrowStyle::Classic),
+            "↓ 0.25 MB/s ↑ 0.88 MB/s"
+        );
+        assert_eq!(
+            format_network_speed(rates, NetworkUnit::Mbyte, false, false, ArrowStyle::Classic),
+            "0.25 0.88"
+        );
+        assert_eq!(
+            format_network_speed(None, NetworkUnit::Mbyte, true, true, ArrowStyle::Classic),
+            "--"
         );
         for (style, down, up) in [
             (ArrowStyle::Classic, "↓", "↑"),
@@ -3496,16 +3561,16 @@ mod tests {
             (ArrowStyle::Bold, "⬇", "⬆"),
         ] {
             assert_eq!(
-                format_network_speed(rates, true, true, style),
+                format_network_speed(rates, NetworkUnit::Mbit, true, true, style),
                 format!("{} 2.00 Mbit/s {} 7.00 Mbit/s", down, up)
             );
         }
         assert_eq!(
-            format_network_speed(Some((0.0, 0.0)), true, true, ArrowStyle::Classic),
+            format_network_speed(Some((0.0, 0.0)), NetworkUnit::Mbit, true, true, ArrowStyle::Classic),
             "↓ 0.00 Mbit/s ↑ 0.00 Mbit/s"
         );
         assert_eq!(
-            format_network_speed(None, true, true, ArrowStyle::Classic),
+            format_network_speed(None, NetworkUnit::Mbit, true, true, ArrowStyle::Classic),
             "--"
         );
     }
@@ -3521,6 +3586,7 @@ mod tests {
         assert_eq!(default.font_size, 12);
         assert!(!default.alert_enabled);
         assert_eq!(default.network_interface, default_network_interface());
+        assert_eq!(default.network_unit, NetworkUnit::Mbit);
         assert_eq!(Config::default().widgets.len(), 1);
         assert_eq!(Config::default().widgets[0].kind, WidgetType::Temperature);
 
@@ -3528,6 +3594,7 @@ mod tests {
             "widgets": [{
                 "type": "network",
                 "interface": "  wlan0 ",
+                "unit": "mbyte",
                 "show_unit": false,
                 "arrows": false,
                 "arrow_style": "triangle",
@@ -3547,6 +3614,7 @@ mod tests {
         let w = &cfg.widgets[0];
         assert_eq!(w.kind, WidgetType::Network);
         assert_eq!(w.network_interface, "wlan0");
+        assert_eq!(w.network_unit, NetworkUnit::Mbyte);
         assert!(!w.network_show_unit);
         assert!(!w.network_arrows);
         assert_eq!(w.network_arrow_style, ArrowStyle::Triangle);
@@ -3562,6 +3630,7 @@ mod tests {
             "widgets": [{
                 "type": "network",
                 "interface": "bad/name",
+                "unit": "gbit",
                 "show_unit": "yes",
                 "arrows": "yes",
                 "arrow_style": "weird",
@@ -3572,6 +3641,7 @@ mod tests {
         let cfg = normalize_config(&invalid);
         let w = &cfg.widgets[0];
         assert_eq!(w.network_interface, default_network_interface());
+        assert_eq!(w.network_unit, NetworkUnit::Mbit);
         assert!(w.network_show_unit);
         assert!(w.network_arrows);
         assert_eq!(w.network_arrow_style, ArrowStyle::Classic);
@@ -3596,6 +3666,7 @@ mod tests {
         let mut saved = Config::default();
         saved.widgets = vec![WidgetConfig::network_default()];
         saved.widgets[0].network_interface = "wlan0".to_string();
+        saved.widgets[0].network_unit = NetworkUnit::Mbyte;
         saved.widgets[0].network_show_unit = false;
         saved.widgets[0].network_arrows = false;
         saved.widgets[0].network_arrow_style = ArrowStyle::Bold;
@@ -3618,6 +3689,7 @@ mod tests {
                 "normal_color",
                 "font_size",
                 "interface",
+                "unit",
                 "show_unit",
                 "arrows",
                 "arrow_style",

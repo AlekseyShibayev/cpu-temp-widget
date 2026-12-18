@@ -89,6 +89,9 @@ strings! {
     RAM_GB_OPTION => ("Gb", "Gb"),
     RAM_SHOW_UNIT_LABEL => ("Показывать единицы измерения", "Show units of measurement"),
     NETWORK_INTERFACE_LABEL => ("Интерфейс", "Interface"),
+    NETWORK_UNIT_LABEL => ("Единицы измерения", "Units of measurement"),
+    NETWORK_MBIT_OPTION => ("Mbit/s", "Mbit/s"),
+    NETWORK_MBYTE_OPTION => ("MB/s", "MB/s"),
     NETWORK_SHOW_UNIT_LABEL => (
         "Показывать единицы измерения",
         "Show units of measurement"
@@ -174,7 +177,7 @@ fn tr(russian: bool, s: Strings) -> &'static str {
 // Palette and UI state
 
 const SETTINGS_W: u32 = 660;
-const SETTINGS_H: u32 = 700;
+const SETTINGS_H: u32 = 724;
 const SIDEBAR_X: i32 = 24;
 const SIDEBAR_Y: i32 = 68;
 const SIDEBAR_W: i32 = 296;
@@ -191,25 +194,25 @@ const PANEL_W: i32 = 296;
 const FIELD_X: i32 = PANEL_X + 24;
 const FIELD_W: i32 = 248;
 const FIELD_H: i32 = 42;
-const FOOTER_CY: i32 = 656;
-const FOOTER_DIVIDER_Y: i32 = 624;
+const FOOTER_CY: i32 = 680;
+const FOOTER_DIVIDER_Y: i32 = 648;
+const WIDGET_FIELD_Y: i32 = 138;
+const WIDGET_FONT_Y: i32 = 208;
+const WIDGET_NORMAL_Y: i32 = 288;
 const ALERT_CARD_Y: i32 = 358;
-const RAM_ALERT_CARD_Y: i32 = 374;
+const RAM_ALERT_CARD_Y: i32 = 396;
 const ALERT_THRESHOLD_OFFSET: i32 = 76;
 const ALERT_COLOR_LABEL_OFFSET: i32 = 136;
 const ALERT_COLOR_FIELD_OFFSET: i32 = 148;
-const RAM_SHOW_Y: i32 = 128;
-const RAM_UNIT_Y: i32 = 172;
-const RAM_FONT_Y: i32 = 238;
-const RAM_NORMAL_Y: i32 = 304;
-const RAM_VIEW_CARD_H: i32 = 292;
-const NETWORK_INTERFACE_Y: i32 = 128;
-const NETWORK_SHOW_UNIT_Y: i32 = 200;
-const NETWORK_ARROWS_Y: i32 = 236;
-const NETWORK_ARROW_STYLE_Y: i32 = 280;
-const NETWORK_FONT_Y: i32 = 348;
-const NETWORK_NORMAL_Y: i32 = 416;
-const NETWORK_VIEW_CARD_H: i32 = 412;
+const RAM_SHOW_Y: i32 = 354;
+const RAM_UNIT_Y: i32 = 138;
+const RAM_VIEW_CARD_H: i32 = 314;
+const NETWORK_INTERFACE_Y: i32 = 138;
+const NETWORK_UNIT_Y: i32 = 364;
+const NETWORK_SHOW_UNIT_Y: i32 = 434;
+const NETWORK_ARROWS_Y: i32 = 470;
+const NETWORK_ARROW_STYLE_Y: i32 = 514;
+const NETWORK_VIEW_CARD_H: i32 = 502;
 const ARROW_STYLES: [core::ArrowStyle; 5] = [
     core::ArrowStyle::Classic,
     core::ArrowStyle::Triangle,
@@ -239,6 +242,7 @@ enum HitKind {
     Unit,
     ShowUnits,
     NetworkInterface,
+    NetworkUnit,
     ArrowsEnabled,
     ArrowStyle,
     Font,
@@ -335,6 +339,7 @@ enum DropdownMode {
     Sensor,
     RamUnit,
     NetworkInterface,
+    NetworkUnit,
     ArrowStyle,
     AddWidget,
 }
@@ -926,6 +931,7 @@ impl App {
                     let rates = self.network_reader.read(&wc.network_interface, now);
                     let text = core::format_network_speed(
                         rates,
+                        wc.network_unit,
                         wc.network_show_unit,
                         wc.network_arrows,
                         wc.network_arrow_style,
@@ -1139,6 +1145,7 @@ impl App {
                     };
                     let text = core::format_network_speed(
                         rates,
+                        wc.network_unit,
                         wc.network_show_unit,
                         wc.network_arrows,
                         wc.network_arrow_style,
@@ -1902,14 +1909,12 @@ impl App {
                 title_color,
             );
 
-            let (sensor_y, text_y, font_y, normal_y) = if is_custom {
-                (None, Some(138), 208, 288)
-            } else if is_ram {
-                (None, None, RAM_FONT_Y, RAM_NORMAL_Y)
-            } else if is_network {
-                (None, None, NETWORK_FONT_Y, NETWORK_NORMAL_Y)
+            let (sensor_y, text_y) = if is_custom {
+                (None, Some(WIDGET_FIELD_Y))
+            } else if is_ram || is_network {
+                (None, None)
             } else {
-                (Some(138), None, 208, 288)
+                (Some(WIDGET_FIELD_Y), None)
             };
 
             if let Some(sy) = sensor_y {
@@ -2020,129 +2025,9 @@ impl App {
                     kind: HitKind::NetworkInterface,
                 });
 
-                let arrows_hover = s.hover == Some(HitKind::ArrowsEnabled);
-                let show_unit_hover = s.hover == Some(HitKind::ShowUnits);
-                draw_checkbox(
-                    canvas,
-                    FIELD_X,
-                    NETWORK_SHOW_UNIT_Y - 9,
-                    wc.network_show_unit,
-                    show_unit_hover,
-                );
-                draw_text_mid(
-                    canvas,
-                    fonts,
-                    FontKind::Regular,
-                    tr(russian, NETWORK_SHOW_UNIT_LABEL),
-                    FIELD_X + 28,
-                    NETWORK_SHOW_UNIT_Y,
-                    13.0,
-                    footer_text,
-                );
-                hits.push(Hit {
-                    rect: (FIELD_X, NETWORK_SHOW_UNIT_Y - 14, FIELD_W, 28),
-                    kind: HitKind::ShowUnits,
-                });
-                draw_checkbox(
-                    canvas,
-                    FIELD_X,
-                    NETWORK_ARROWS_Y - 9,
-                    wc.network_arrows,
-                    arrows_hover,
-                );
-                draw_text_mid(
-                    canvas,
-                    fonts,
-                    FontKind::Regular,
-                    tr(russian, NETWORK_ARROWS_LABEL),
-                    FIELD_X + 28,
-                    NETWORK_ARROWS_Y,
-                    13.0,
-                    footer_text,
-                );
-                hits.push(Hit {
-                    rect: (FIELD_X, NETWORK_ARROWS_Y - 14, FIELD_W, 28),
-                    kind: HitKind::ArrowsEnabled,
-                });
-
-                let arrow_enabled = wc.network_arrows;
-                draw_text_mid(
-                    canvas,
-                    fonts,
-                    FontKind::Regular,
-                    tr(russian, NETWORK_ARROW_STYLE_LABEL),
-                    FIELD_X,
-                    NETWORK_ARROW_STYLE_Y - 12,
-                    13.0,
-                    if arrow_enabled { label_color } else { muted },
-                );
-                let arrow_rect =
-                    (FIELD_X, NETWORK_ARROW_STYLE_Y, FIELD_W, FIELD_H);
-                let arrow_hover =
-                    arrow_enabled && s.hover == Some(HitKind::ArrowStyle);
-                draw_control_box(
-                    canvas,
-                    arrow_rect,
-                    if arrow_enabled { control_bg } else { unit_bg },
-                    if arrow_hover { accent } else { border },
-                    false,
-                    false,
-                );
-                let arrow_label = wc.network_arrow_style.pair();
-                draw_text_clipped_mid(
-                    canvas,
-                    fonts,
-                    FontKind::Regular,
-                    &arrow_label,
-                    FIELD_X + 14,
-                    NETWORK_ARROW_STYLE_Y + FIELD_H / 2,
-                    FIELD_W - 44,
-                    13.0,
-                    if arrow_enabled { title_color } else { muted },
-                );
-                fonts.draw_text_centered_v(
-                    canvas,
-                    FontKind::Regular,
-                    "▾",
-                    FIELD_X + FIELD_W - 24,
-                    NETWORK_ARROW_STYLE_Y,
-                    FIELD_H,
-                    13.0,
-                    muted,
-                );
-                if arrow_enabled {
-                    hits.push(Hit {
-                        rect: arrow_rect,
-                        kind: HitKind::ArrowStyle,
-                    });
-                }
             }
 
             if is_ram {
-                let show_y = RAM_SHOW_Y;
-                let show_hover = s.hover == Some(HitKind::ShowUnits);
-                draw_checkbox(
-                    canvas,
-                    FIELD_X,
-                    show_y - 9,
-                    wc.ram_show_unit,
-                    show_hover,
-                );
-                draw_text_mid(
-                    canvas,
-                    fonts,
-                    FontKind::Regular,
-                    tr(russian, RAM_SHOW_UNIT_LABEL),
-                    FIELD_X + 28,
-                    show_y,
-                    13.0,
-                    footer_text,
-                );
-                hits.push(Hit {
-                    rect: (FIELD_X, show_y - 14, FIELD_W, 28),
-                    kind: HitKind::ShowUnits,
-                });
-
                 let unit_y = RAM_UNIT_Y;
                 draw_text_mid(
                     canvas,
@@ -2269,11 +2154,11 @@ impl App {
                 FontKind::Regular,
                 tr(russian, FONT_LABEL),
                 FIELD_X,
-                font_y - 14,
+                WIDGET_FONT_Y - 14,
                 13.0,
                 label_color,
             );
-            let font_rect = (FIELD_X, font_y, FIELD_W, FIELD_H);
+            let font_rect = (FIELD_X, WIDGET_FONT_Y, FIELD_W, FIELD_H);
             let font_active = s.active == Some(Field::Font);
             if font_active && !s.font_invalid {
                 canvas.rounded_rect_ring(
@@ -2311,7 +2196,7 @@ impl App {
                 FontKind::Regular,
                 &s.font_text,
                 FIELD_X + 14,
-                font_y,
+                WIDGET_FONT_Y,
                 FIELD_H,
                 13.0,
                 title_color,
@@ -2320,7 +2205,7 @@ impl App {
                 let tw = fonts.measure(FontKind::Regular, &s.font_text, 13.0).width;
                 canvas.rounded_rect(
                     FIELD_X + 14 + tw as i32 + 1,
-                    font_y + 12,
+                    WIDGET_FONT_Y + 12,
                     1,
                     18,
                     0.0,
@@ -2330,7 +2215,7 @@ impl App {
             draw_unit(
                 canvas,
                 FIELD_X + FIELD_W - 12,
-                font_y,
+                WIDGET_FONT_Y,
                 "px",
                 unit_bg,
                 unit_color,
@@ -2347,11 +2232,11 @@ impl App {
                 FontKind::Regular,
                 tr(russian, NORMAL_COLOR_LABEL),
                 FIELD_X,
-                normal_y - 14,
+                WIDGET_NORMAL_Y - 14,
                 13.0,
                 label_color,
             );
-            let normal_rect = (FIELD_X, normal_y, FIELD_W, FIELD_H);
+            let normal_rect = (FIELD_X, WIDGET_NORMAL_Y, FIELD_W, FIELD_H);
             draw_color_button(
                 canvas,
                 normal_rect,
@@ -2366,6 +2251,179 @@ impl App {
                 rect: normal_rect,
                 kind: HitKind::NormalColor,
             });
+
+            if is_ram {
+                let show_y = RAM_SHOW_Y;
+                let show_hover = s.hover == Some(HitKind::ShowUnits);
+                draw_checkbox(
+                    canvas,
+                    FIELD_X,
+                    show_y - 9,
+                    wc.ram_show_unit,
+                    show_hover,
+                );
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, RAM_SHOW_UNIT_LABEL),
+                    FIELD_X + 28,
+                    show_y,
+                    13.0,
+                    footer_text,
+                );
+                hits.push(Hit {
+                    rect: (FIELD_X, show_y - 14, FIELD_W, 28),
+                    kind: HitKind::ShowUnits,
+                });
+            }
+
+            if is_network {
+                let unit_y = NETWORK_UNIT_Y;
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_UNIT_LABEL),
+                    FIELD_X,
+                    unit_y - 12,
+                    13.0,
+                    label_color,
+                );
+                let unit_rect = (FIELD_X, unit_y, FIELD_W, FIELD_H);
+                let unit_hover = s.hover == Some(HitKind::NetworkUnit);
+                draw_control_box(
+                    canvas,
+                    unit_rect,
+                    control_bg,
+                    if unit_hover { accent } else { border },
+                    false,
+                    false,
+                );
+                let unit_label = network_unit_label(wc.network_unit, russian);
+                draw_text_clipped_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    &unit_label,
+                    FIELD_X + 14,
+                    unit_y + FIELD_H / 2,
+                    FIELD_W - 44,
+                    13.0,
+                    title_color,
+                );
+                fonts.draw_text_centered_v(
+                    canvas,
+                    FontKind::Regular,
+                    "▾",
+                    FIELD_X + FIELD_W - 24,
+                    unit_y,
+                    FIELD_H,
+                    13.0,
+                    muted,
+                );
+                hits.push(Hit {
+                    rect: unit_rect,
+                    kind: HitKind::NetworkUnit,
+                });
+
+                let arrows_hover = s.hover == Some(HitKind::ArrowsEnabled);
+                let show_unit_hover = s.hover == Some(HitKind::ShowUnits);
+                draw_checkbox(
+                    canvas,
+                    FIELD_X,
+                    NETWORK_SHOW_UNIT_Y - 9,
+                    wc.network_show_unit,
+                    show_unit_hover,
+                );
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_SHOW_UNIT_LABEL),
+                    FIELD_X + 28,
+                    NETWORK_SHOW_UNIT_Y,
+                    13.0,
+                    footer_text,
+                );
+                hits.push(Hit {
+                    rect: (FIELD_X, NETWORK_SHOW_UNIT_Y - 14, FIELD_W, 28),
+                    kind: HitKind::ShowUnits,
+                });
+                draw_checkbox(
+                    canvas,
+                    FIELD_X,
+                    NETWORK_ARROWS_Y - 9,
+                    wc.network_arrows,
+                    arrows_hover,
+                );
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_ARROWS_LABEL),
+                    FIELD_X + 28,
+                    NETWORK_ARROWS_Y,
+                    13.0,
+                    footer_text,
+                );
+                hits.push(Hit {
+                    rect: (FIELD_X, NETWORK_ARROWS_Y - 14, FIELD_W, 28),
+                    kind: HitKind::ArrowsEnabled,
+                });
+
+                let arrow_enabled = wc.network_arrows;
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_ARROW_STYLE_LABEL),
+                    FIELD_X,
+                    NETWORK_ARROW_STYLE_Y - 12,
+                    13.0,
+                    if arrow_enabled { label_color } else { muted },
+                );
+                let arrow_rect =
+                    (FIELD_X, NETWORK_ARROW_STYLE_Y, FIELD_W, FIELD_H);
+                let arrow_hover =
+                    arrow_enabled && s.hover == Some(HitKind::ArrowStyle);
+                draw_control_box(
+                    canvas,
+                    arrow_rect,
+                    if arrow_enabled { control_bg } else { unit_bg },
+                    if arrow_hover { accent } else { border },
+                    false,
+                    false,
+                );
+                let arrow_label = wc.network_arrow_style.pair();
+                draw_text_clipped_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    &arrow_label,
+                    FIELD_X + 14,
+                    NETWORK_ARROW_STYLE_Y + FIELD_H / 2,
+                    FIELD_W - 44,
+                    13.0,
+                    if arrow_enabled { title_color } else { muted },
+                );
+                fonts.draw_text_centered_v(
+                    canvas,
+                    FontKind::Regular,
+                    "▾",
+                    FIELD_X + FIELD_W - 24,
+                    NETWORK_ARROW_STYLE_Y,
+                    FIELD_H,
+                    13.0,
+                    muted,
+                );
+                if arrow_enabled {
+                    hits.push(Hit {
+                        rect: arrow_rect,
+                        kind: HitKind::ArrowStyle,
+                    });
+                }
+            }
 
             if !is_custom && !is_network {
                 let card2_y = if is_ram { RAM_ALERT_CARD_Y } else { ALERT_CARD_Y };
@@ -2695,7 +2753,7 @@ impl App {
         });
 
         let status_lines = self.settings_status_messages(s);
-        let mut status_y = 584;
+        let mut status_y = 612;
         for line in status_lines {
             fonts.draw_text_clipped(
                 canvas,
@@ -2894,6 +2952,7 @@ impl App {
                         || w.ram_unit != c.ram_unit
                         || w.ram_show_unit != c.ram_show_unit
                         || w.network_interface != c.network_interface
+                        || w.network_unit != c.network_unit
                         || w.network_show_unit != c.network_show_unit
                         || w.network_arrows != c.network_arrows
                         || w.network_arrow_style != c.network_arrow_style
@@ -3010,6 +3069,7 @@ impl App {
             let rates = self.widgets[i].last_network_rates;
             let text = core::format_network_speed(
                 rates,
+                wc.network_unit,
                 wc.network_show_unit,
                 wc.network_arrows,
                 wc.network_arrow_style,
@@ -3216,6 +3276,21 @@ impl App {
                     sy + NETWORK_INTERFACE_Y + FIELD_H + 2,
                 )
             }
+            (WidgetType::Network, HitKind::NetworkUnit) => {
+                options.push((
+                    "mbit".to_string(),
+                    tr(russian, NETWORK_MBIT_OPTION).to_string(),
+                ));
+                options.push((
+                    "mbyte".to_string(),
+                    tr(russian, NETWORK_MBYTE_OPTION).to_string(),
+                ));
+                (
+                    DropdownMode::NetworkUnit,
+                    wc.network_unit.as_str().to_string(),
+                    sy + NETWORK_UNIT_Y + FIELD_H + 2,
+                )
+            }
             (WidgetType::Network, HitKind::ArrowStyle) if wc.network_arrows => {
                 for style in ARROW_STYLES {
                     options.push((style.as_str().to_string(), style.pair()));
@@ -3383,6 +3458,7 @@ impl App {
             Some(DropdownMode::NetworkInterface) => {
                 self.select_network_interface(key, now)
             }
+            Some(DropdownMode::NetworkUnit) => self.select_network_unit(key, now),
             Some(DropdownMode::ArrowStyle) => self.select_arrow_style(key, now),
             None => {}
         }
@@ -3469,6 +3545,26 @@ impl App {
             if let Some(w) = s.selected.and_then(|i| s.cfg.widgets.get_mut(i)) {
                 if w.kind == WidgetType::Network && w.network_interface != interface {
                     w.network_interface = interface;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.flush_settings_commit(now);
+        }
+        self.render_settings();
+    }
+
+    fn select_network_unit(&mut self, key: &str, now: f64) {
+        let Some(unit) = core::NetworkUnit::parse(key) else {
+            self.render_settings();
+            return;
+        };
+        let mut changed = false;
+        if let Some(s) = self.settings.as_mut() {
+            if let Some(w) = s.selected.and_then(|i| s.cfg.widgets.get_mut(i)) {
+                if w.kind == WidgetType::Network && w.network_unit != unit {
+                    w.network_unit = unit;
                     changed = true;
                 }
             }
@@ -4060,6 +4156,13 @@ fn ram_unit_label(unit: core::RamUnit, russian: bool) -> String {
     match unit {
         core::RamUnit::Mb => tr(russian, RAM_MB_OPTION).to_string(),
         core::RamUnit::Gb => tr(russian, RAM_GB_OPTION).to_string(),
+    }
+}
+
+fn network_unit_label(unit: core::NetworkUnit, russian: bool) -> String {
+    match unit {
+        core::NetworkUnit::Mbit => tr(russian, NETWORK_MBIT_OPTION).to_string(),
+        core::NetworkUnit::Mbyte => tr(russian, NETWORK_MBYTE_OPTION).to_string(),
     }
 }
 
@@ -5003,7 +5106,7 @@ impl App {
             dirty,
             self.pending_commit_at,
         );
-        let mut regions: Vec<Rect> = vec![(20, 580, SETTINGS_W as i32 - 40, 44)];
+        let mut regions: Vec<Rect> = vec![(20, 604, SETTINGS_W as i32 - 40, 44)];
         let Some(s) = self.settings.as_ref() else {
             return;
         };
@@ -5020,11 +5123,11 @@ impl App {
             }
             Field::Font => {
                 let y = match kind {
-                    WidgetType::Ram => RAM_FONT_Y,
-                    WidgetType::Network => NETWORK_FONT_Y,
                     WidgetType::Temperature
                     | WidgetType::Load
-                    | WidgetType::Custom => 208,
+                    | WidgetType::Custom
+                    | WidgetType::Ram
+                    | WidgetType::Network => WIDGET_FONT_Y,
                 };
                 regions.push((FIELD_X - 4, y - 4, FIELD_W + 8, FIELD_H + 8));
             }
@@ -5217,6 +5320,7 @@ impl App {
                 Some(HitKind::NetworkInterface) => {
                     self.open_dropdown(HitKind::NetworkInterface)
                 }
+                Some(HitKind::NetworkUnit) => self.open_dropdown(HitKind::NetworkUnit),
                 Some(HitKind::ArrowStyle) => self.open_dropdown(HitKind::ArrowStyle),
                 Some(HitKind::ArrowsEnabled) => self.toggle_network_arrows(now),
                 Some(HitKind::ShowUnits) => self.toggle_show_units(now),
@@ -6016,6 +6120,12 @@ mod tests {
         assert_eq!(NETWORK_WIDGET_NAME.ru, "Скорость сети");
         assert_eq!(NETWORK_WIDGET_NAME.en, "Network speed");
         assert_eq!(NETWORK_INTERFACE_LABEL.ru, "Интерфейс");
+        assert_eq!(NETWORK_UNIT_LABEL.ru, "Единицы измерения");
+        assert_eq!(NETWORK_UNIT_LABEL.en, "Units of measurement");
+        assert_eq!(network_unit_label(core::NetworkUnit::Mbit, true), "Mbit/s");
+        assert_eq!(network_unit_label(core::NetworkUnit::Mbyte, true), "MB/s");
+        assert_eq!(network_unit_label(core::NetworkUnit::Mbit, false), "Mbit/s");
+        assert_eq!(network_unit_label(core::NetworkUnit::Mbyte, false), "MB/s");
         assert_eq!(NETWORK_SHOW_UNIT_LABEL.ru, "Показывать единицы измерения");
         assert_eq!(NETWORK_SHOW_UNIT_LABEL.en, "Show units of measurement");
         assert_eq!(NETWORK_ARROWS_LABEL.ru, "Показывать стрелки");
