@@ -2,7 +2,7 @@
 
 Состояние системы на рабочем столе Linux. Всё можно двигать и настраивать.
 
-<img src="screenshots/widget-live.png" alt="Виджет" width="275" height="65">
+<img src="screenshots/widget-live.png" alt="Виджет" width="347" height="65">
 
 ## Управление
 
