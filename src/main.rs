@@ -5,7 +5,8 @@ mod core;
 mod gfx;
 
 use crate::core::{
-    AppPaths, Config, LoadReader, Rect, Sensor, SensorReader, WidgetConfig, WidgetType,
+    AppPaths, Config, LoadReader, NetworkReader, Rect, Sensor, SensorReader, WidgetConfig,
+    WidgetType,
 };
 use crate::gfx::{Canvas, Color, FontKind, Fonts};
 use std::collections::HashMap;
@@ -70,6 +71,7 @@ strings! {
     TEMP_WIDGET_NAME => ("Температура процессора", "CPU temperature"),
     LOAD_WIDGET_NAME => ("Нагрузка процессора", "CPU load"),
     RAM_WIDGET_NAME => ("Остаток ОЗУ", "Free RAM"),
+    NETWORK_WIDGET_NAME => ("Скорость сети", "Network speed"),
     CUSTOM_WIDGET_NAME => ("Свой текст", "Custom text"),
     CUSTOM_TEXT_LABEL => ("Текст (1–20)", "Text (1–20)"),
     INVALID_CUSTOM_TEXT => (
@@ -86,6 +88,17 @@ strings! {
     RAM_MB_OPTION => ("Mb", "Mb"),
     RAM_GB_OPTION => ("Gb", "Gb"),
     RAM_SHOW_UNIT_LABEL => ("Показывать единицы измерения", "Show units of measurement"),
+    NETWORK_INTERFACE_LABEL => ("Интерфейс", "Interface"),
+    NETWORK_SHOW_UNIT_LABEL => (
+        "Показывать единицы измерения",
+        "Show units of measurement"
+    ),
+    NETWORK_ARROWS_LABEL => ("Стрелки", "Arrows"),
+    NETWORK_ARROW_STYLE_LABEL => ("Вид стрелок", "Arrow style"),
+    NETWORK_NO_INTERFACES => ("Нет доступных интерфейсов", "No available interfaces"),
+    NETWORK_INTERFACE_WIFI => ("Wi-Fi", "Wi-Fi"),
+    NETWORK_INTERFACE_WIRED => ("Проводной", "Wired"),
+    NETWORK_INTERFACE_OTHER => ("Сеть", "Network"),
     THRESHOLD_LABEL => ("Порог, °C (30–115)", "Threshold, °C (30–115)"),
     LOAD_THRESHOLD_LABEL => ("Порог, % (0–100)", "Threshold, % (0–100)"),
     RAM_THRESHOLD_LABEL => (
@@ -190,6 +203,20 @@ const RAM_UNIT_Y: i32 = 172;
 const RAM_FONT_Y: i32 = 238;
 const RAM_NORMAL_Y: i32 = 304;
 const RAM_VIEW_CARD_H: i32 = 292;
+const NETWORK_INTERFACE_Y: i32 = 128;
+const NETWORK_SHOW_UNIT_Y: i32 = 200;
+const NETWORK_ARROWS_Y: i32 = 236;
+const NETWORK_ARROW_STYLE_Y: i32 = 280;
+const NETWORK_FONT_Y: i32 = 348;
+const NETWORK_NORMAL_Y: i32 = 416;
+const NETWORK_VIEW_CARD_H: i32 = 412;
+const ARROW_STYLES: [core::ArrowStyle; 5] = [
+    core::ArrowStyle::Classic,
+    core::ArrowStyle::Triangle,
+    core::ArrowStyle::Double,
+    core::ArrowStyle::Outline,
+    core::ArrowStyle::Bold,
+];
 
 const PALETTE: [&str; 16] = [
     "#ffffff", "#000000", "#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c7be", "#007aff",
@@ -211,6 +238,9 @@ enum HitKind {
     Sensor,
     Unit,
     ShowUnits,
+    NetworkInterface,
+    ArrowsEnabled,
+    ArrowStyle,
     Font,
     Threshold,
     Text,
@@ -249,6 +279,7 @@ struct WidgetState {
     width: u32,
     height: u32,
     last_value: Option<f64>,
+    last_network_rates: Option<(f64, f64)>,
     last_text: String,
     alert: bool,
     focused: bool,
@@ -281,6 +312,7 @@ struct SettingsState {
     cfg: Config,
     sensors: Vec<Sensor>,
     load_sensors: Vec<String>,
+    network_interfaces: Vec<core::NetworkInterface>,
     selected: Option<usize>,
     list_scroll: usize,
     threshold_text: String,
@@ -302,6 +334,8 @@ struct SettingsState {
 enum DropdownMode {
     Sensor,
     RamUnit,
+    NetworkInterface,
+    ArrowStyle,
     AddWidget,
 }
 
@@ -382,6 +416,7 @@ struct Atoms {
     net_wm_action_minimize: Atom,
     net_wm_action_close: Atom,
     net_workarea: Atom,
+    net_active_window: Atom,
 }
 
 struct App {
@@ -401,6 +436,7 @@ struct App {
     cfg: Config,
     sensor_reader: SensorReader,
     load_reader: LoadReader,
+    network_reader: NetworkReader,
     russian: bool,
     widgets: Vec<WidgetState>,
     drag_origins: Vec<(i32, i32)>,
@@ -790,6 +826,7 @@ impl App {
             width,
             height,
             last_value: None,
+            last_network_rates: None,
             last_text: initial_text,
             alert: false,
             focused: false,
@@ -810,6 +847,8 @@ impl App {
         let mut added_temp = false;
         let mut added_load = false;
         let mut removed_load = false;
+        let mut added_network = false;
+        let mut removed_network = false;
         for wc in &configs {
             if let Some(pos) = old.iter().position(|w| w.kind == wc.kind) {
                 widgets.push(old.remove(pos));
@@ -818,6 +857,7 @@ impl App {
                 match wc.kind {
                     WidgetType::Temperature => added_temp = true,
                     WidgetType::Load => added_load = true,
+                    WidgetType::Network => added_network = true,
                     WidgetType::Ram | WidgetType::Custom => {}
                 }
             }
@@ -827,6 +867,9 @@ impl App {
             if w.kind == WidgetType::Load {
                 removed_load = true;
             }
+            if w.kind == WidgetType::Network {
+                removed_network = true;
+            }
         }
         self.widgets = widgets;
         if added_temp {
@@ -834,6 +877,9 @@ impl App {
         }
         if added_load || removed_load {
             self.load_reader = LoadReader::new();
+        }
+        if added_network || removed_network {
+            self.network_reader = NetworkReader::new();
         }
         if added_load {
             if let Some(wc) = configs.iter().find(|w| w.kind == WidgetType::Load) {
@@ -850,17 +896,17 @@ impl App {
             if wc.kind == WidgetType::Custom {
                 continue;
             }
-            let (value, text, alert) = match wc.kind {
+            let (value, text, alert, network_rates) = match wc.kind {
                 WidgetType::Temperature => {
                     let (temp, _sensor) =
                         self.sensor_reader.read_temperature(&wc.sensor, now);
                     let alert = widget_alert(&wc, temp);
-                    (temp, core::format_temperature(temp), alert)
+                    (temp, core::format_temperature(temp), alert, None)
                 }
                 WidgetType::Load => {
                     let load = self.load_reader.read_sensor(&wc.sensor);
                     let alert = widget_alert(&wc, load);
-                    (load, core::format_load(load), alert)
+                    (load, core::format_load(load), alert, None)
                 }
                 WidgetType::Ram => {
                     let available = core::read_ram_available_mib(Path::new("/proc/meminfo"));
@@ -873,7 +919,18 @@ impl App {
                             wc.ram_show_unit,
                         ),
                         alert,
+                        None,
                     )
+                }
+                WidgetType::Network => {
+                    let rates = self.network_reader.read(&wc.network_interface, now);
+                    let text = core::format_network_speed(
+                        rates,
+                        wc.network_show_unit,
+                        wc.network_arrows,
+                        wc.network_arrow_style,
+                    );
+                    (rates.map(|(rx, _)| rx), text, false, Some(rates))
                 }
                 WidgetType::Custom => unreachable!(),
             };
@@ -881,6 +938,7 @@ impl App {
                 let widget = &mut self.widgets[i];
                 let changed = text != widget.last_text || alert != widget.alert;
                 widget.last_value = value;
+                widget.last_network_rates = network_rates.flatten();
                 widget.last_text = text;
                 widget.alert = alert;
                 changed
@@ -1068,6 +1126,28 @@ impl App {
                     self.widgets[i].last_text = wc.text.clone();
                     self.widgets[i].alert = false;
                 }
+                WidgetType::Network => {
+                    let interface_changed =
+                        self.network_reader.set_interface(&wc.network_interface);
+                    if interface_changed {
+                        let _ = self.network_reader.read(&wc.network_interface, now);
+                    }
+                    let rates = if interface_changed {
+                        None
+                    } else {
+                        self.widgets[i].last_network_rates
+                    };
+                    let text = core::format_network_speed(
+                        rates,
+                        wc.network_show_unit,
+                        wc.network_arrows,
+                        wc.network_arrow_style,
+                    );
+                    self.widgets[i].last_value = rates.map(|(rx, _)| rx);
+                    self.widgets[i].last_network_rates = rates;
+                    self.widgets[i].last_text = text;
+                    self.widgets[i].alert = false;
+                }
                 WidgetType::Temperature => {}
             }
             self.redraw_widget(i);
@@ -1228,6 +1308,33 @@ impl App {
     // ----------------------------------------------------------------------
     // Settings window
 
+    fn activate_window(&self, win: u32) {
+        let event = ClientMessageEvent::new(
+            32,
+            win,
+            self.atoms.net_active_window,
+            [1u32, 0, 0, 0, 0],
+        );
+        let _ = self.conn.send_event(
+            false,
+            self.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            event,
+        );
+    }
+
+    fn show_and_focus_settings(&self, win: u32) {
+        self.activate_window(win);
+        let _ = self.conn.map_window(win);
+        self.raise_window(win);
+        let _ = self.conn.set_input_focus(
+            x11rb::protocol::xproto::InputFocus::POINTER_ROOT,
+            win,
+            x11rb::CURRENT_TIME,
+        );
+        let _ = self.conn.flush();
+    }
+
     fn open_settings(&mut self, now: f64) {
         if self.settings.is_some() {
             self.flush_pending_settings_commit(now);
@@ -1256,6 +1363,7 @@ impl App {
             }
             existing.sensors = core::list_sensors(Path::new("/sys"));
             existing.load_sensors = core::list_load_sensors(Path::new("/proc/stat"));
+            existing.network_interfaces = core::list_network_interfaces();
             existing.selected = existing
                 .selected
                 .filter(|index| *index < existing.cfg.widgets.len())
@@ -1294,25 +1402,19 @@ impl App {
             );
             self.apply_config_to_widgets(now);
             self.render_settings();
-            let _ = self.conn.map_window(win);
             let _ = self.conn.configure_window(
                 win,
                 &ConfigureWindowAux::new()
                     .x(Some(center_x))
                     .y(Some(center_y)),
             );
-            self.raise_window(win);
-            let _ = self.conn.set_input_focus(
-                x11rb::protocol::xproto::InputFocus::POINTER_ROOT,
-                win,
-                x11rb::CURRENT_TIME,
-            );
-            let _ = self.conn.flush();
+            self.show_and_focus_settings(win);
             return;
         }
 
         let sensors = core::list_sensors(Path::new("/sys"));
         let load_sensors = core::list_load_sensors(Path::new("/proc/stat"));
+        let network_interfaces = core::list_network_interfaces();
         let cfg = self.cfg.clone();
         let selected = if cfg.widgets.is_empty() { None } else { Some(0) };
         let (threshold_text, font_text, text_text) = settings_texts(&cfg, selected);
@@ -1320,6 +1422,7 @@ impl App {
         let y = center_y;
         let events = EventMask::EXPOSURE
             | EventMask::STRUCTURE_NOTIFY
+            | EventMask::PROPERTY_CHANGE
             | EventMask::KEY_PRESS
             | EventMask::BUTTON_PRESS
             | EventMask::BUTTON_RELEASE
@@ -1355,6 +1458,7 @@ impl App {
             cfg,
             sensors,
             load_sensors,
+            network_interfaces,
             selected,
             list_scroll: 0,
             threshold_text,
@@ -1380,13 +1484,7 @@ impl App {
                 .x(Some(center_x))
                 .y(Some(center_y)),
         );
-        self.raise_window(win);
-        let _ = self.conn.set_input_focus(
-            x11rb::protocol::xproto::InputFocus::POINTER_ROOT,
-            win,
-            x11rb::CURRENT_TIME,
-        );
-        let _ = self.conn.flush();
+        self.show_and_focus_settings(win);
     }
 
     fn raise_window(&self, win: u32) {
@@ -1774,8 +1872,15 @@ impl App {
             let is_load = wc.kind == WidgetType::Load;
             let is_ram = wc.kind == WidgetType::Ram;
             let is_custom = wc.kind == WidgetType::Custom;
+            let is_network = wc.kind == WidgetType::Network;
             let card1_y = 68;
-            let card1_h = if is_ram { RAM_VIEW_CARD_H } else { 276 };
+            let card1_h = if is_ram {
+                RAM_VIEW_CARD_H
+            } else if is_network {
+                NETWORK_VIEW_CARD_H
+            } else {
+                276
+            };
             canvas.rounded_rect(PANEL_X, card1_y, PANEL_W, card1_h, 16.0, card);
             canvas.rounded_rect_ring(
                 PANEL_X,
@@ -1801,6 +1906,8 @@ impl App {
                 (None, Some(138), 208, 288)
             } else if is_ram {
                 (None, None, RAM_FONT_Y, RAM_NORMAL_Y)
+            } else if is_network {
+                (None, None, NETWORK_FONT_Y, NETWORK_NORMAL_Y)
             } else {
                 (Some(138), None, 208, 288)
             };
@@ -1860,6 +1967,155 @@ impl App {
                     rect: sensor_rect,
                     kind: HitKind::Sensor,
                 });
+            }
+
+            if is_network {
+                let interface_label_y = NETWORK_INTERFACE_Y;
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_INTERFACE_LABEL),
+                    FIELD_X,
+                    interface_label_y - 12,
+                    13.0,
+                    label_color,
+                );
+                let interface_rect =
+                    (FIELD_X, NETWORK_INTERFACE_Y, FIELD_W, FIELD_H);
+                let interface_hover = s.hover == Some(HitKind::NetworkInterface);
+                draw_control_box(
+                    canvas,
+                    interface_rect,
+                    control_bg,
+                    if interface_hover { accent } else { border },
+                    false,
+                    false,
+                );
+                let interface_text =
+                    network_interface_display(wc, &s.network_interfaces, russian);
+                draw_text_clipped_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    &interface_text,
+                    FIELD_X + 14,
+                    NETWORK_INTERFACE_Y + FIELD_H / 2,
+                    FIELD_W - 44,
+                    13.0,
+                    title_color,
+                );
+                fonts.draw_text_centered_v(
+                    canvas,
+                    FontKind::Regular,
+                    "▾",
+                    FIELD_X + FIELD_W - 24,
+                    NETWORK_INTERFACE_Y,
+                    FIELD_H,
+                    13.0,
+                    muted,
+                );
+                hits.push(Hit {
+                    rect: interface_rect,
+                    kind: HitKind::NetworkInterface,
+                });
+
+                let arrows_hover = s.hover == Some(HitKind::ArrowsEnabled);
+                let show_unit_hover = s.hover == Some(HitKind::ShowUnits);
+                draw_checkbox(
+                    canvas,
+                    FIELD_X,
+                    NETWORK_SHOW_UNIT_Y - 9,
+                    wc.network_show_unit,
+                    show_unit_hover,
+                );
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_SHOW_UNIT_LABEL),
+                    FIELD_X + 28,
+                    NETWORK_SHOW_UNIT_Y,
+                    13.0,
+                    footer_text,
+                );
+                hits.push(Hit {
+                    rect: (FIELD_X, NETWORK_SHOW_UNIT_Y - 14, FIELD_W, 28),
+                    kind: HitKind::ShowUnits,
+                });
+                draw_checkbox(
+                    canvas,
+                    FIELD_X,
+                    NETWORK_ARROWS_Y - 9,
+                    wc.network_arrows,
+                    arrows_hover,
+                );
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_ARROWS_LABEL),
+                    FIELD_X + 28,
+                    NETWORK_ARROWS_Y,
+                    13.0,
+                    footer_text,
+                );
+                hits.push(Hit {
+                    rect: (FIELD_X, NETWORK_ARROWS_Y - 14, FIELD_W, 28),
+                    kind: HitKind::ArrowsEnabled,
+                });
+
+                let arrow_enabled = wc.network_arrows;
+                draw_text_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    tr(russian, NETWORK_ARROW_STYLE_LABEL),
+                    FIELD_X,
+                    NETWORK_ARROW_STYLE_Y - 12,
+                    13.0,
+                    if arrow_enabled { label_color } else { muted },
+                );
+                let arrow_rect =
+                    (FIELD_X, NETWORK_ARROW_STYLE_Y, FIELD_W, FIELD_H);
+                let arrow_hover =
+                    arrow_enabled && s.hover == Some(HitKind::ArrowStyle);
+                draw_control_box(
+                    canvas,
+                    arrow_rect,
+                    if arrow_enabled { control_bg } else { unit_bg },
+                    if arrow_hover { accent } else { border },
+                    false,
+                    false,
+                );
+                let arrow_label = wc.network_arrow_style.pair();
+                draw_text_clipped_mid(
+                    canvas,
+                    fonts,
+                    FontKind::Regular,
+                    &arrow_label,
+                    FIELD_X + 14,
+                    NETWORK_ARROW_STYLE_Y + FIELD_H / 2,
+                    FIELD_W - 44,
+                    13.0,
+                    if arrow_enabled { title_color } else { muted },
+                );
+                fonts.draw_text_centered_v(
+                    canvas,
+                    FontKind::Regular,
+                    "▾",
+                    FIELD_X + FIELD_W - 24,
+                    NETWORK_ARROW_STYLE_Y,
+                    FIELD_H,
+                    13.0,
+                    muted,
+                );
+                if arrow_enabled {
+                    hits.push(Hit {
+                        rect: arrow_rect,
+                        kind: HitKind::ArrowStyle,
+                    });
+                }
             }
 
             if is_ram {
@@ -2111,7 +2367,7 @@ impl App {
                 kind: HitKind::NormalColor,
             });
 
-            if !is_custom {
+            if !is_custom && !is_network {
                 let card2_y = if is_ram { RAM_ALERT_CARD_Y } else { ALERT_CARD_Y };
                 let card2_h = if wc.alert_enabled { 204 } else { 104 };
                 canvas.rounded_rect(PANEL_X, card2_y, PANEL_W, card2_h, 16.0, warm);
@@ -2543,6 +2799,7 @@ impl App {
                 WidgetType::Temperature => WidgetConfig::temperature_default(),
                 WidgetType::Load => WidgetConfig::load_default(),
                 WidgetType::Ram => WidgetConfig::ram_default(),
+                WidgetType::Network => WidgetConfig::network_default(),
                 WidgetType::Custom => WidgetConfig::custom_default(),
             };
             s.cfg.widgets.push(wc);
@@ -2633,7 +2890,13 @@ impl App {
                         || w.alert_enabled != c.alert_enabled
                         || w.font_size != c.font_size
                         || w.text != c.text
-                || w.sensor != c.sensor
+                        || w.sensor != c.sensor
+                        || w.ram_unit != c.ram_unit
+                        || w.ram_show_unit != c.ram_show_unit
+                        || w.network_interface != c.network_interface
+                        || w.network_show_unit != c.network_show_unit
+                        || w.network_arrows != c.network_arrows
+                        || w.network_arrow_style != c.network_arrow_style
                 })
         })
     }
@@ -2737,6 +3000,25 @@ impl App {
                 tr(russian, SETTINGS_TITLE),
                 None,
             );
+        }
+        let count = self.widgets.len().min(self.cfg.widgets.len());
+        for i in 0..count {
+            if self.cfg.widgets[i].kind != WidgetType::Network {
+                continue;
+            }
+            let wc = self.cfg.widgets[i].clone();
+            let rates = self.widgets[i].last_network_rates;
+            let text = core::format_network_speed(
+                rates,
+                wc.network_show_unit,
+                wc.network_arrows,
+                wc.network_arrow_style,
+            );
+            let changed = self.widgets[i].last_text != text;
+            self.widgets[i].last_text = text;
+            if changed {
+                self.redraw_widget(i);
+            }
         }
         self.render_settings();
     }
@@ -2846,7 +3128,7 @@ impl App {
         let _ = self.conn.flush();
     }
 
-    fn open_dropdown(&mut self) {
+    fn open_dropdown(&mut self, hit: HitKind) {
         let Some(s) = self.settings.as_ref() else {
             return;
         };
@@ -2854,63 +3136,102 @@ impl App {
             return;
         };
         let kind = wc.kind;
-        if kind == WidgetType::Custom {
-            return;
-        }
-        let selected_sensor = if kind == WidgetType::Ram {
-            wc.ram_unit.as_str().to_string()
-        } else {
-            wc.sensor.clone()
-        };
         let win = s.win;
         let sensors = s.sensors.clone();
         let load_sensors = s.load_sensors.clone();
+        let network_interfaces = s.network_interfaces.clone();
+        let russian = self.russian;
         let (sx, sy) = self.window_root_pos(win);
         let mut options: Vec<(String, String)> = Vec::new();
-        match kind {
-            WidgetType::Temperature => {
+        let (mode, selected, anchor_y) = match (kind, hit) {
+            (WidgetType::Temperature, HitKind::Sensor) => {
                 let auto_key = core::auto_sensor_key(&sensors);
                 let auto_label = match auto_key {
-                    Some(key) => format!("{} ({})", tr(self.russian, AUTO_OPTION), key),
-                    None => tr(self.russian, AUTO_OPTION).to_string(),
+                    Some(key) => format!("{} ({})", tr(russian, AUTO_OPTION), key),
+                    None => tr(russian, AUTO_OPTION).to_string(),
                 };
                 options.push(("auto".to_string(), auto_label));
                 for sensor in &sensors {
-                    options.push((sensor.key.clone(), sensor_label(sensor, self.russian)));
+                    options.push((sensor.key.clone(), sensor_label(sensor, russian)));
                 }
+                (
+                    DropdownMode::Sensor,
+                    wc.sensor.clone(),
+                    sy + 83 + FIELD_H + 2,
+                )
             }
-            WidgetType::Load => {
+            (WidgetType::Load, HitKind::Sensor) => {
                 options.push((
                     "auto".to_string(),
-                    load_sensor_label("auto", self.russian),
+                    load_sensor_label("auto", russian),
                 ));
                 for key in &load_sensors {
                     if key != "auto" {
-                        options.push((key.clone(), load_sensor_label(key, self.russian)));
+                        options.push((key.clone(), load_sensor_label(key, russian)));
                     }
                 }
+                (
+                    DropdownMode::Sensor,
+                    wc.sensor.clone(),
+                    sy + 83 + FIELD_H + 2,
+                )
             }
-            WidgetType::Ram => {
+            (WidgetType::Ram, HitKind::Unit) => {
                 options.push((
                     "mb".to_string(),
-                    tr(self.russian, RAM_MB_OPTION).to_string(),
+                    tr(russian, RAM_MB_OPTION).to_string(),
                 ));
                 options.push((
                     "gb".to_string(),
-                    tr(self.russian, RAM_GB_OPTION).to_string(),
+                    tr(russian, RAM_GB_OPTION).to_string(),
                 ));
+                (
+                    DropdownMode::RamUnit,
+                    wc.ram_unit.as_str().to_string(),
+                    sy + RAM_UNIT_Y + FIELD_H + 2,
+                )
             }
-            WidgetType::Custom => return,
-        }
-        let (mode, anchor_y) = if kind == WidgetType::Ram {
-            (DropdownMode::RamUnit, sy + RAM_UNIT_Y + FIELD_H + 2)
-        } else {
-            (DropdownMode::Sensor, sy + 83 + FIELD_H + 2)
+            (WidgetType::Network, HitKind::NetworkInterface) => {
+                for interface in &network_interfaces {
+                    options.push((
+                        interface.name.clone(),
+                        network_interface_option_label(interface, russian),
+                    ));
+                }
+                let current = wc.network_interface.trim();
+                if !current.is_empty()
+                    && !options.iter().any(|(key, _)| key == current)
+                {
+                    options.insert(
+                        0,
+                        (
+                            current.to_string(),
+                            network_unavailable_interface_label(current, russian),
+                        ),
+                    );
+                }
+                (
+                    DropdownMode::NetworkInterface,
+                    current.to_string(),
+                    sy + NETWORK_INTERFACE_Y + FIELD_H + 2,
+                )
+            }
+            (WidgetType::Network, HitKind::ArrowStyle) if wc.network_arrows => {
+                for style in ARROW_STYLES {
+                    options.push((style.as_str().to_string(), style.pair()));
+                }
+                (
+                    DropdownMode::ArrowStyle,
+                    wc.network_arrow_style.as_str().to_string(),
+                    sy + NETWORK_ARROW_STYLE_Y + FIELD_H + 2,
+                )
+            }
+            _ => return,
         };
         self.show_dropdown(
             mode,
             options,
-            selected_sensor,
+            selected,
             sx + FIELD_X,
             anchor_y,
             FIELD_W as u32,
@@ -2939,6 +3260,12 @@ impl App {
             options.push((
                 "ram".to_string(),
                 tr(self.russian, RAM_WIDGET_NAME).to_string(),
+            ));
+        }
+        if !s.cfg.widgets.iter().any(|w| w.kind == WidgetType::Network) {
+            options.push((
+                "network".to_string(),
+                tr(self.russian, NETWORK_WIDGET_NAME).to_string(),
             ));
         }
         options.push((
@@ -3041,6 +3368,7 @@ impl App {
                     "temperature" => Some(WidgetType::Temperature),
                     "load" => Some(WidgetType::Load),
                     "ram" => Some(WidgetType::Ram),
+                    "network" => Some(WidgetType::Network),
                     "custom" => Some(WidgetType::Custom),
                     _ => None,
                 };
@@ -3052,6 +3380,10 @@ impl App {
             }
             Some(DropdownMode::Sensor) => self.select_sensor(key, now),
             Some(DropdownMode::RamUnit) => self.select_ram_unit(key, now),
+            Some(DropdownMode::NetworkInterface) => {
+                self.select_network_interface(key, now)
+            }
+            Some(DropdownMode::ArrowStyle) => self.select_arrow_style(key, now),
             None => {}
         }
     }
@@ -3104,12 +3436,78 @@ impl App {
         self.render_settings();
     }
 
-    fn toggle_ram_show_unit(&mut self, now: f64) {
+    fn toggle_show_units(&mut self, now: f64) {
         let mut changed = false;
         if let Some(s) = self.settings.as_mut() {
             if let Some(w) = s.selected.and_then(|i| s.cfg.widgets.get_mut(i)) {
-                if w.kind == WidgetType::Ram {
-                    w.ram_show_unit = !w.ram_show_unit;
+                match w.kind {
+                    WidgetType::Ram => {
+                        w.ram_show_unit = !w.ram_show_unit;
+                        changed = true;
+                    }
+                    WidgetType::Network => {
+                        w.network_show_unit = !w.network_show_unit;
+                        changed = true;
+                    }
+                    WidgetType::Temperature | WidgetType::Load | WidgetType::Custom => {}
+                }
+            }
+        }
+        if changed {
+            self.flush_settings_commit(now);
+        }
+        self.render_settings();
+    }
+
+    fn select_network_interface(&mut self, key: &str, now: f64) {
+        let Some(interface) = core::normalize_network_interface(key) else {
+            self.render_settings();
+            return;
+        };
+        let mut changed = false;
+        if let Some(s) = self.settings.as_mut() {
+            if let Some(w) = s.selected.and_then(|i| s.cfg.widgets.get_mut(i)) {
+                if w.kind == WidgetType::Network && w.network_interface != interface {
+                    w.network_interface = interface;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.flush_settings_commit(now);
+        }
+        self.render_settings();
+    }
+
+    fn select_arrow_style(&mut self, key: &str, now: f64) {
+        let Some(style) = core::ArrowStyle::parse(key) else {
+            self.render_settings();
+            return;
+        };
+        let mut changed = false;
+        if let Some(s) = self.settings.as_mut() {
+            if let Some(w) = s.selected.and_then(|i| s.cfg.widgets.get_mut(i)) {
+                if w.kind == WidgetType::Network
+                    && w.network_arrows
+                    && w.network_arrow_style != style
+                {
+                    w.network_arrow_style = style;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.flush_settings_commit(now);
+        }
+        self.render_settings();
+    }
+
+    fn toggle_network_arrows(&mut self, now: f64) {
+        let mut changed = false;
+        if let Some(s) = self.settings.as_mut() {
+            if let Some(w) = s.selected.and_then(|i| s.cfg.widgets.get_mut(i)) {
+                if w.kind == WidgetType::Network {
+                    w.network_arrows = !w.network_arrows;
                     changed = true;
                 }
             }
@@ -3517,6 +3915,14 @@ fn draw_widget_icon(canvas: &mut Canvas, kind: WidgetType, x: i32, y: i32) {
                 canvas.rounded_rect(x + offset, y + 17, 2, 2, 1.0, color);
             }
         }
+        WidgetType::Network => {
+            canvas.rounded_rect(x, y, 24, 24, 7.0, Color::rgb(0xE6, 0xF6, 0xFF));
+            let color = Color::rgb(0x02, 0x84, 0xC7);
+            canvas.rounded_rect(x + 7, y + 5, 2, 10, 1.0, color);
+            canvas.rounded_rect(x + 5, y + 13, 6, 2, 1.0, color);
+            canvas.rounded_rect(x + 15, y + 9, 2, 10, 1.0, color);
+            canvas.rounded_rect(x + 13, y + 9, 6, 2, 1.0, color);
+        }
         WidgetType::Custom => {
             canvas.rounded_rect(x, y, 24, 24, 7.0, Color::rgb(0xEF, 0xEE, 0xFF));
             canvas.rounded_rect(x + 9, y + 5, 6, 2, 1.0, Color::rgb(0x6D, 0x5B, 0xD0));
@@ -3662,14 +4068,55 @@ fn widget_list_label(wc: &WidgetConfig, russian: bool) -> String {
         WidgetType::Temperature => tr(russian, TEMP_WIDGET_NAME).to_string(),
         WidgetType::Load => tr(russian, LOAD_WIDGET_NAME).to_string(),
         WidgetType::Ram => tr(russian, RAM_WIDGET_NAME).to_string(),
+        WidgetType::Network => tr(russian, NETWORK_WIDGET_NAME).to_string(),
         WidgetType::Custom => format!("{}: {}", tr(russian, CUSTOM_WIDGET_NAME), wc.text),
+    }
+}
+
+fn network_interface_kind_label(kind: core::InterfaceKind, russian: bool) -> &'static str {
+    match kind {
+        core::InterfaceKind::Wifi => tr(russian, NETWORK_INTERFACE_WIFI),
+        core::InterfaceKind::Wired => tr(russian, NETWORK_INTERFACE_WIRED),
+        core::InterfaceKind::Other => tr(russian, NETWORK_INTERFACE_OTHER),
+    }
+}
+
+fn network_interface_option_label(interface: &core::NetworkInterface, russian: bool) -> String {
+    format!(
+        "{} — {}",
+        network_interface_kind_label(interface.kind, russian),
+        interface.name
+    )
+}
+
+fn network_unavailable_interface_label(name: &str, russian: bool) -> String {
+    format!(
+        "{} — {}",
+        tr(russian, NETWORK_INTERFACE_OTHER),
+        name
+    )
+}
+
+fn network_interface_display(
+    wc: &WidgetConfig,
+    interfaces: &[core::NetworkInterface],
+    russian: bool,
+) -> String {
+    let name = wc.network_interface.trim();
+    if name.is_empty() {
+        return tr(russian, NETWORK_NO_INTERFACES).to_string();
+    }
+    if let Some(interface) = interfaces.iter().find(|i| i.name == name) {
+        network_interface_option_label(interface, russian)
+    } else {
+        network_unavailable_interface_label(name, russian)
     }
 }
 
 fn settings_texts(cfg: &Config, selected: Option<usize>) -> (String, String, String) {
     match selected.and_then(|i| cfg.widgets.get(i)) {
         Some(w) => (
-            if w.kind == WidgetType::Custom {
+            if matches!(w.kind, WidgetType::Custom | WidgetType::Network) {
                 String::new()
             } else {
                 format_number(w.threshold)
@@ -3698,6 +4145,7 @@ fn settings_fields(cfg: &Config, selected: Option<usize>) -> Vec<Field> {
     match selected.and_then(|i| cfg.widgets.get(i)) {
         Some(wc) => match wc.kind {
             WidgetType::Custom => vec![Field::Text, Field::Font],
+            WidgetType::Network => vec![Field::Font],
             WidgetType::Temperature | WidgetType::Load | WidgetType::Ram => {
                 if wc.alert_enabled {
                     vec![Field::Threshold, Field::Font]
@@ -3839,7 +4287,7 @@ fn widget_alert(wc: &WidgetConfig, value: Option<f64>) -> bool {
         WidgetType::Temperature | WidgetType::Load => {
             core::threshold_reached(value, wc.threshold)
         }
-        WidgetType::Custom => false,
+        WidgetType::Custom | WidgetType::Network => false,
     }
 }
 
@@ -4094,6 +4542,7 @@ fn create_app(
         net_wm_action_minimize: intern_atom(&conn, "_NET_WM_ACTION_MINIMIZE"),
         net_wm_action_close: intern_atom(&conn, "_NET_WM_ACTION_CLOSE"),
         net_workarea: intern_atom(&conn, "_NET_WORKAREA"),
+        net_active_window: intern_atom(&conn, "_NET_ACTIVE_WINDOW"),
     };
 
     let composited = intern_atom(&conn, &format!("_NET_WM_CM_S{}", screen_num));
@@ -4146,6 +4595,7 @@ fn create_app(
         cfg,
         sensor_reader: SensorReader::default(),
         load_reader: LoadReader::new(),
+        network_reader: NetworkReader::new(),
         russian,
         widgets: Vec::new(),
         drag_origins: Vec::new(),
@@ -4460,7 +4910,9 @@ impl App {
                 let parsed = match kind {
                     WidgetType::Load => parse_load_threshold(&text),
                     WidgetType::Ram => parse_ram_threshold(&text),
-                    WidgetType::Temperature | WidgetType::Custom => parse_threshold(&text),
+                    WidgetType::Temperature | WidgetType::Custom | WidgetType::Network => {
+                        parse_threshold(&text)
+                    }
                 };
                 if let Some(s) = self.settings.as_mut() {
                     let mut invalid = s.threshold_invalid;
@@ -4559,15 +5011,17 @@ impl App {
             Field::Threshold => {
                 let y = match kind {
                     WidgetType::Ram => RAM_ALERT_CARD_Y + ALERT_THRESHOLD_OFFSET,
-                    WidgetType::Temperature | WidgetType::Load | WidgetType::Custom => {
-                        ALERT_CARD_Y + ALERT_THRESHOLD_OFFSET
-                    }
+                    WidgetType::Temperature
+                    | WidgetType::Load
+                    | WidgetType::Custom
+                    | WidgetType::Network => ALERT_CARD_Y + ALERT_THRESHOLD_OFFSET,
                 };
                 regions.push((FIELD_X - 4, y - 4, FIELD_W + 8, FIELD_H + 8));
             }
             Field::Font => {
                 let y = match kind {
                     WidgetType::Ram => RAM_FONT_Y,
+                    WidgetType::Network => NETWORK_FONT_Y,
                     WidgetType::Temperature
                     | WidgetType::Load
                     | WidgetType::Custom => 208,
@@ -4758,8 +5212,14 @@ impl App {
                 }
                 Some(HitKind::DeleteWidget(index)) => self.delete_widget(index, now),
                 Some(HitKind::AddWidget) => self.open_add_dropdown(),
-                Some(HitKind::Sensor) | Some(HitKind::Unit) => self.open_dropdown(),
-                Some(HitKind::ShowUnits) => self.toggle_ram_show_unit(now),
+                Some(HitKind::Sensor) => self.open_dropdown(HitKind::Sensor),
+                Some(HitKind::Unit) => self.open_dropdown(HitKind::Unit),
+                Some(HitKind::NetworkInterface) => {
+                    self.open_dropdown(HitKind::NetworkInterface)
+                }
+                Some(HitKind::ArrowStyle) => self.open_dropdown(HitKind::ArrowStyle),
+                Some(HitKind::ArrowsEnabled) => self.toggle_network_arrows(now),
+                Some(HitKind::ShowUnits) => self.toggle_show_units(now),
                 Some(HitKind::Threshold) => {
                     if let Some(s) = self.settings.as_mut() {
                         s.select_all = s.active != Some(Field::Threshold);
@@ -5523,6 +5983,73 @@ mod tests {
         assert!(!widget_alert(&ram, None));
         ram.alert_enabled = false;
         assert!(!widget_alert(&ram, Some(500.0)));
+    }
+
+    #[test]
+    fn network_labels_strings_and_settings() {
+        let mut wc = WidgetConfig::network_default();
+        wc.network_interface = "wlan0".to_string();
+        assert_eq!(widget_list_label(&wc, true), "Скорость сети");
+        assert_eq!(widget_list_label(&wc, false), "Network speed");
+        assert_eq!(
+            network_interface_kind_label(core::InterfaceKind::Wifi, true),
+            "Wi-Fi"
+        );
+        assert_eq!(
+            network_interface_kind_label(core::InterfaceKind::Wired, true),
+            "Проводной"
+        );
+        assert_eq!(
+            network_interface_kind_label(core::InterfaceKind::Other, false),
+            "Network"
+        );
+        assert_eq!(
+            ARROW_STYLES.map(|s| s.pair()),
+            [
+                "↓ ↑".to_string(),
+                "▼ ▲".to_string(),
+                "⇓ ⇑".to_string(),
+                "⇩ ⇧".to_string(),
+                "⬇ ⬆".to_string(),
+            ]
+        );
+        assert_eq!(NETWORK_WIDGET_NAME.ru, "Скорость сети");
+        assert_eq!(NETWORK_WIDGET_NAME.en, "Network speed");
+        assert_eq!(NETWORK_INTERFACE_LABEL.ru, "Интерфейс");
+        assert_eq!(NETWORK_SHOW_UNIT_LABEL.ru, "Показывать единицы измерения");
+        assert_eq!(NETWORK_SHOW_UNIT_LABEL.en, "Show units of measurement");
+        assert_eq!(NETWORK_ARROWS_LABEL.en, "Arrows");
+        assert_eq!(NETWORK_ARROW_STYLE_LABEL.ru, "Вид стрелок");
+        assert_eq!(NETWORK_NO_INTERFACES.en, "No available interfaces");
+
+        let iface = core::NetworkInterface {
+            name: "wlan0".to_string(),
+            kind: core::InterfaceKind::Wifi,
+            active: true,
+        };
+        assert_eq!(network_interface_option_label(&iface, true), "Wi-Fi — wlan0");
+        assert_eq!(
+            network_interface_display(&wc, &[iface], true),
+            "Wi-Fi — wlan0"
+        );
+        let mut missing = wc.clone();
+        missing.network_interface = "eth9".to_string();
+        assert_eq!(
+            network_interface_display(&missing, &[], true),
+            "Сеть — eth9"
+        );
+        missing.network_interface.clear();
+        assert_eq!(
+            network_interface_display(&missing, &[], true),
+            "Нет доступных интерфейсов"
+        );
+
+        let mut cfg = Config::default();
+        cfg.widgets.push(WidgetConfig::network_default());
+        assert_eq!(settings_fields(&cfg, Some(1)), vec![Field::Font]);
+        assert_eq!(settings_texts(&cfg, Some(1)).0, "");
+        assert_eq!(settings_texts(&cfg, Some(1)).1, "12");
+        assert_eq!(settings_texts(&cfg, Some(1)).2, "");
     }
 
     #[test]

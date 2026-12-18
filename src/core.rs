@@ -131,7 +131,81 @@ pub enum WidgetType {
     Load,
     Ram,
     Custom,
+    Network,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowStyle {
+    Classic,
+    Triangle,
+    Double,
+    Outline,
+    Bold,
+}
+
+impl ArrowStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ArrowStyle::Classic => "classic",
+            ArrowStyle::Triangle => "triangle",
+            ArrowStyle::Double => "double",
+            ArrowStyle::Outline => "outline",
+            ArrowStyle::Bold => "bold",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "classic" => Some(ArrowStyle::Classic),
+            "triangle" => Some(ArrowStyle::Triangle),
+            "double" => Some(ArrowStyle::Double),
+            "outline" => Some(ArrowStyle::Outline),
+            "bold" => Some(ArrowStyle::Bold),
+            _ => None,
+        }
+    }
+
+    pub fn down(self) -> &'static str {
+        match self {
+            ArrowStyle::Classic => "↓",
+            ArrowStyle::Triangle => "▼",
+            ArrowStyle::Double => "⇓",
+            ArrowStyle::Outline => "⇩",
+            ArrowStyle::Bold => "⬇",
+        }
+    }
+
+    pub fn up(self) -> &'static str {
+        match self {
+            ArrowStyle::Classic => "↑",
+            ArrowStyle::Triangle => "▲",
+            ArrowStyle::Double => "⇑",
+            ArrowStyle::Outline => "⇧",
+            ArrowStyle::Bold => "⬆",
+        }
+    }
+
+    pub fn pair(self) -> String {
+        format!("{} {}", self.down(), self.up())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterfaceKind {
+    Wifi,
+    Wired,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkInterface {
+    pub name: String,
+    pub kind: InterfaceKind,
+    pub active: bool,
+}
+
+pub const NETWORK_INTERFACE_MAX_LEN: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -172,6 +246,13 @@ pub struct WidgetConfig {
     pub ram_unit: RamUnit,
     #[serde(rename = "show_unit")]
     pub ram_show_unit: bool,
+    #[serde(rename = "interface")]
+    pub network_interface: String,
+    pub network_show_unit: bool,
+    #[serde(rename = "arrows")]
+    pub network_arrows: bool,
+    #[serde(rename = "arrow_style")]
+    pub network_arrow_style: ArrowStyle,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub x: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,6 +272,10 @@ impl WidgetConfig {
             text: String::new(),
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
+            network_interface: String::new(),
+            network_show_unit: true,
+            network_arrows: true,
+            network_arrow_style: ArrowStyle::Classic,
             x: None,
             y: None,
         }
@@ -208,6 +293,10 @@ impl WidgetConfig {
             text: String::new(),
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
+            network_interface: String::new(),
+            network_show_unit: true,
+            network_arrows: true,
+            network_arrow_style: ArrowStyle::Classic,
             x: None,
             y: None,
         }
@@ -225,6 +314,10 @@ impl WidgetConfig {
             text: String::new(),
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
+            network_interface: String::new(),
+            network_show_unit: true,
+            network_arrows: true,
+            network_arrow_style: ArrowStyle::Classic,
             x: None,
             y: None,
         }
@@ -242,6 +335,31 @@ impl WidgetConfig {
             text: DEFAULT_CUSTOM_TEXT.to_string(),
             ram_unit: RamUnit::Mb,
             ram_show_unit: true,
+            network_interface: String::new(),
+            network_show_unit: true,
+            network_arrows: true,
+            network_arrow_style: ArrowStyle::Classic,
+            x: None,
+            y: None,
+        }
+    }
+
+    pub fn network_default() -> Self {
+        WidgetConfig {
+            kind: WidgetType::Network,
+            sensor: String::new(),
+            threshold: 0.0,
+            normal_color: DEFAULT_NORMAL_COLOR.to_string(),
+            alert_color: DEFAULT_ALERT_COLOR.to_string(),
+            alert_enabled: false,
+            font_size: DEFAULT_FONT_SIZE,
+            text: String::new(),
+            ram_unit: RamUnit::Mb,
+            ram_show_unit: true,
+            network_interface: default_network_interface(),
+            network_show_unit: true,
+            network_arrows: true,
+            network_arrow_style: ArrowStyle::Classic,
             x: None,
             y: None,
         }
@@ -295,6 +413,12 @@ struct StoredWidgetConfig<'a> {
     unit: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_unit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arrows: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arrow_style: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     x: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -596,6 +720,246 @@ impl LoadReader {
     }
 }
 
+pub fn normalize_network_interface(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > NETWORK_INTERFACE_MAX_LEN {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_graphic() && c != ':' && c != '/')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn default_route_interface(content: &str) -> Option<String> {
+    let mut best: Option<(u32, String)> = None;
+    for line in content.lines().skip(1) {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        if columns.len() < 8 {
+            continue;
+        }
+        if columns[1] != "00000000" || columns[7] != "00000000" {
+            continue;
+        }
+        let metric = columns[6].parse::<u32>().unwrap_or(u32::MAX);
+        if best
+            .as_ref()
+            .map(|(best_metric, _)| metric < *best_metric)
+            .unwrap_or(true)
+        {
+            best = Some((metric, columns[0].to_string()));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+pub fn list_network_interfaces_in(
+    net_root: &Path,
+    route_path: &Path,
+) -> Vec<NetworkInterface> {
+    let default_route = fs::read_to_string(route_path)
+        .ok()
+        .and_then(|content| default_route_interface(&content));
+    let mut interfaces = Vec::new();
+    let Ok(entries) = fs::read_dir(net_root) else {
+        return interfaces;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.is_empty() || name == "lo" {
+            continue;
+        }
+        let base = net_root.join(&name);
+        let is_wifi = base.join("wireless").exists() || base.join("phy80211").exists();
+        let is_wired = !is_wifi && base.join("device").exists();
+        let kind = if is_wifi {
+            InterfaceKind::Wifi
+        } else if is_wired {
+            InterfaceKind::Wired
+        } else {
+            InterfaceKind::Other
+        };
+        let operstate = fs::read_to_string(base.join("operstate")).unwrap_or_default();
+        let active = match &default_route {
+            Some(route) => route == &name,
+            None => operstate.trim() == "up",
+        };
+        interfaces.push(NetworkInterface { name, kind, active });
+    }
+    interfaces.sort_by(|a, b| {
+        let rank = |kind: InterfaceKind| match kind {
+            InterfaceKind::Wifi | InterfaceKind::Wired => 0,
+            InterfaceKind::Other => 1,
+        };
+        (!a.active, rank(a.kind), &a.name).cmp(&(!b.active, rank(b.kind), &b.name))
+    });
+    interfaces
+}
+
+pub fn list_network_interfaces() -> Vec<NetworkInterface> {
+    list_network_interfaces_in(
+        Path::new("/sys/class/net"),
+        Path::new("/proc/net/route"),
+    )
+}
+
+pub fn default_network_interface() -> String {
+    list_network_interfaces()
+        .into_iter()
+        .next()
+        .map(|interface| interface.name)
+        .unwrap_or_default()
+}
+
+pub fn parse_net_dev_counters(content: &str, interface: &str) -> Option<(u64, u64)> {
+    for line in content.lines() {
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim() != interface {
+            continue;
+        }
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() < 9 {
+            return None;
+        }
+        let rx = fields[0].parse::<u64>().ok()?;
+        let tx = fields[8].parse::<u64>().ok()?;
+        return Some((rx, tx));
+    }
+    None
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NetworkReader {
+    prev: Option<(String, u64, u64, f64)>,
+    selected: Option<String>,
+}
+
+impl NetworkReader {
+    pub fn new() -> Self {
+        NetworkReader {
+            prev: None,
+            selected: None,
+        }
+    }
+
+    pub fn set_interface(&mut self, interface: &str) -> bool {
+        if self.selected.as_deref() != Some(interface) {
+            self.selected = Some(interface.to_string());
+            self.prev = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn read(&mut self, interface: &str, now: f64) -> Option<(f64, f64)> {
+        self.read_from(Path::new("/proc/net/dev"), interface, now)
+    }
+
+    pub fn read_from(
+        &mut self,
+        path: &Path,
+        interface: &str,
+        now: f64,
+    ) -> Option<(f64, f64)> {
+        match fs::read_to_string(path) {
+            Ok(content) => self.update_from_str(&content, interface, now),
+            Err(_) => {
+                self.prev = None;
+                None
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn update_from_str_for(
+        &mut self,
+        content: &str,
+        interface: &str,
+        now: f64,
+    ) -> Option<(f64, f64)> {
+        self.update_from_str(content, interface, now)
+    }
+
+    pub fn update_from_str(
+        &mut self,
+        content: &str,
+        interface: &str,
+        now: f64,
+    ) -> Option<(f64, f64)> {
+        let Some((rx, tx)) = parse_net_dev_counters(content, interface) else {
+            self.prev = None;
+            return None;
+        };
+        if !now.is_finite() {
+            self.prev = None;
+            return None;
+        }
+        match &self.prev {
+            Some((prev_if, prev_rx, prev_tx, prev_time)) if prev_if == interface => {
+                let dt = now - *prev_time;
+                if dt <= 0.0 || rx < *prev_rx || tx < *prev_tx {
+                    self.prev = Some((interface.to_string(), rx, tx, now));
+                    return None;
+                }
+                let rx_bps = (rx - *prev_rx) as f64 * 8.0 / dt;
+                let tx_bps = (tx - *prev_tx) as f64 * 8.0 / dt;
+                self.prev = Some((interface.to_string(), rx, tx, now));
+                Some((rx_bps, tx_bps))
+            }
+            _ => {
+                self.prev = Some((interface.to_string(), rx, tx, now));
+                None
+            }
+        }
+    }
+}
+
+pub fn format_network_speed(
+    rates: Option<(f64, f64)>,
+    show_unit: bool,
+    arrows: bool,
+    arrow_style: ArrowStyle,
+) -> String {
+    let Some((rx_bps, tx_bps)) = rates else {
+        return "--".to_string();
+    };
+    let rx = if rx_bps.is_finite() { rx_bps.max(0.0) } else { 0.0 };
+    let tx = if tx_bps.is_finite() { tx_bps.max(0.0) } else { 0.0 };
+    let rx_num = format!("{:.2}", rx / 1_000_000.0);
+    let tx_num = format!("{:.2}", tx / 1_000_000.0);
+    let unit_label = "Mbit/s";
+    let rx_value = if show_unit {
+        format!("{} {}", rx_num, unit_label)
+    } else {
+        rx_num
+    };
+    let tx_value = if show_unit {
+        format!("{} {}", tx_num, unit_label)
+    } else {
+        tx_num
+    };
+    if arrows {
+        format!(
+            "{} {} {} {}",
+            arrow_style.down(),
+            rx_value,
+            arrow_style.up(),
+            tx_value
+        )
+    } else {
+        format!("{} {}", rx_value, tx_value)
+    }
+}
+
 fn finite_float(value: &Value) -> Option<f64> {
     match value {
         Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => None,
@@ -649,6 +1013,7 @@ fn parse_widget_config(obj: &serde_json::Map<String, Value>, kind: WidgetType) -
         WidgetType::Load => WidgetConfig::load_default(),
         WidgetType::Ram => WidgetConfig::ram_default(),
         WidgetType::Custom => WidgetConfig::custom_default(),
+        WidgetType::Network => WidgetConfig::network_default(),
     };
     let mut widget = default.clone();
 
@@ -669,6 +1034,25 @@ fn parse_widget_config(obj: &serde_json::Map<String, Value>, kind: WidgetType) -
             }
         }
         WidgetType::Ram | WidgetType::Custom => {}
+        WidgetType::Network => {
+            if let Some(Value::String(interface)) = obj.get("interface") {
+                if let Some(interface) = normalize_network_interface(interface) {
+                    widget.network_interface = interface;
+                }
+            }
+            let show_unit_value = obj.get("network_show_unit").or_else(|| obj.get("show_unit"));
+            if let Some(Value::Bool(show_unit)) = show_unit_value {
+                widget.network_show_unit = *show_unit;
+            }
+            if let Some(Value::Bool(arrows)) = obj.get("arrows") {
+                widget.network_arrows = *arrows;
+            }
+            if let Some(Value::String(style)) = obj.get("arrow_style") {
+                if let Some(style) = ArrowStyle::parse(style) {
+                    widget.network_arrow_style = style;
+                }
+            }
+        }
     }
 
     match kind {
@@ -685,7 +1069,7 @@ fn parse_widget_config(obj: &serde_json::Map<String, Value>, kind: WidgetType) -
                 WidgetType::Temperature => (THRESHOLD_MIN, THRESHOLD_MAX),
                 WidgetType::Load => (LOAD_THRESHOLD_MIN, LOAD_THRESHOLD_MAX),
                 WidgetType::Ram => (RAM_THRESHOLD_MIN, RAM_THRESHOLD_MAX),
-                WidgetType::Custom => unreachable!(),
+                WidgetType::Network | WidgetType::Custom => unreachable!(),
             };
             if let Some(value) = obj.get("threshold") {
                 if let Some(t) = finite_float(value) {
@@ -711,6 +1095,7 @@ fn parse_widget_config(obj: &serde_json::Map<String, Value>, kind: WidgetType) -
                 }
             }
         }
+        WidgetType::Network => {}
     }
 
     if let Some(value) = obj.get("normal_color") {
@@ -751,6 +1136,7 @@ pub fn normalize_config(data: &Value) -> Config {
         let mut seen_temperature = false;
         let mut seen_load = false;
         let mut seen_ram = false;
+        let mut seen_network = false;
         for item in items {
             let Some(widget_obj) = item.as_object() else {
                 continue;
@@ -779,6 +1165,13 @@ pub fn normalize_config(data: &Value) -> Config {
                     }
                     seen_ram = true;
                     WidgetType::Ram
+                }
+                "network" => {
+                    if seen_network {
+                        continue;
+                    }
+                    seen_network = true;
+                    WidgetType::Network
                 }
                 "custom" => WidgetType::Custom,
                 _ => continue,
@@ -919,7 +1312,7 @@ pub fn save_config(path: &Path, cfg: &Config) -> std::io::Result<()> {
         .map(|widget| {
             let sensor = match widget.kind {
                 WidgetType::Temperature | WidgetType::Load => Some(widget.sensor.as_str()),
-                WidgetType::Ram | WidgetType::Custom => None,
+                WidgetType::Ram | WidgetType::Custom | WidgetType::Network => None,
             };
             let (threshold, alert_color, alert_enabled) = match widget.kind {
                 WidgetType::Temperature | WidgetType::Load | WidgetType::Ram => (
@@ -927,18 +1320,34 @@ pub fn save_config(path: &Path, cfg: &Config) -> std::io::Result<()> {
                     Some(widget.alert_color.as_str()),
                     Some(widget.alert_enabled),
                 ),
-                WidgetType::Custom => (None, None, None),
+                WidgetType::Custom | WidgetType::Network => (None, None, None),
             };
             let text = match widget.kind {
                 WidgetType::Custom => Some(widget.text.as_str()),
-                WidgetType::Temperature | WidgetType::Load | WidgetType::Ram => None,
+                WidgetType::Temperature
+                | WidgetType::Load
+                | WidgetType::Ram
+                | WidgetType::Network => None,
             };
             let (unit, show_unit) = match widget.kind {
                 WidgetType::Ram => (
                     Some(widget.ram_unit.as_str()),
                     Some(widget.ram_show_unit),
                 ),
+                WidgetType::Network => (None, Some(widget.network_show_unit)),
                 WidgetType::Temperature | WidgetType::Load | WidgetType::Custom => (None, None),
+            };
+            let interface = match widget.kind {
+                WidgetType::Network => Some(widget.network_interface.as_str()),
+                _ => None,
+            };
+            let arrows = match widget.kind {
+                WidgetType::Network => Some(widget.network_arrows),
+                _ => None,
+            };
+            let arrow_style = match widget.kind {
+                WidgetType::Network => Some(widget.network_arrow_style.as_str()),
+                _ => None,
             };
             let (x, y) = match (widget.x, widget.y) {
                 (Some(x), Some(y)) => (Some(x), Some(y)),
@@ -955,6 +1364,9 @@ pub fn save_config(path: &Path, cfg: &Config) -> std::io::Result<()> {
                 text,
                 unit,
                 show_unit,
+                interface,
+                arrows,
+                arrow_style,
                 x,
                 y,
             }
@@ -2904,6 +3316,319 @@ mod tests {
         assert_eq!(dx, -500);
         assert_eq!(rects[0].0 + dx, 400);
         assert_eq!(rects[1].0 + dx, 1000);
+    }
+
+    fn net_dev_line(iface: &str, rx: u64, tx: u64) -> String {
+        format!(
+            "{iface}: {rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0\n"
+        )
+    }
+
+    #[test]
+    fn network_interfaces_list_and_default() {
+        let tmp = TempDir::new();
+        let net = tmp.path().join("net");
+        fs::create_dir_all(net.join("lo")).unwrap();
+        fs::create_dir_all(net.join("wlan0/wireless")).unwrap();
+        fs::create_dir_all(net.join("eth0/device")).unwrap();
+        fs::create_dir_all(net.join("docker0")).unwrap();
+        write(&net.join("lo/operstate"), "up\n");
+        write(&net.join("wlan0/operstate"), "up\n");
+        write(&net.join("eth0/operstate"), "up\n");
+        write(&net.join("docker0/operstate"), "down\n");
+
+        let route = tmp.path().join("route");
+        write(
+            &route,
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+             eth0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+             wlan0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+             docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n",
+        );
+        assert_eq!(default_route_interface(&fs::read_to_string(&route).unwrap()).as_deref(), Some("wlan0"));
+        let interfaces = list_network_interfaces_in(&net, &route);
+        assert_eq!(
+            interfaces
+                .iter()
+                .map(|i| (i.name.as_str(), i.kind, i.active))
+                .collect::<Vec<_>>(),
+            vec![
+                ("wlan0", InterfaceKind::Wifi, true),
+                ("eth0", InterfaceKind::Wired, false),
+                ("docker0", InterfaceKind::Other, false),
+            ]
+        );
+
+        // Without a route table, active interfaces are detected from operstate.
+        let fallback = list_network_interfaces_in(&net, &tmp.path().join("missing-route"));
+        assert_eq!(
+            fallback
+                .iter()
+                .map(|i| (i.name.as_str(), i.active))
+                .collect::<Vec<_>>(),
+            vec![("eth0", true), ("wlan0", true), ("docker0", false)]
+        );
+
+        let empty = list_network_interfaces_in(&tmp.path().join("missing-net"), &route);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn network_normalize_and_parsers() {
+        assert_eq!(
+            normalize_network_interface("  wlan0  "),
+            Some("wlan0".to_string())
+        );
+        for bad in ["", "  ", "bad/name", "bad:name", "with space", &"a".repeat(65)] {
+            assert_eq!(normalize_network_interface(bad), None, "{bad:?}");
+        }
+        assert_eq!(ArrowStyle::parse("triangle"), Some(ArrowStyle::Triangle));
+        assert_eq!(ArrowStyle::parse("bold"), Some(ArrowStyle::Bold));
+        assert_eq!(ArrowStyle::parse("weird"), None);
+        for style in [
+            ArrowStyle::Classic,
+            ArrowStyle::Triangle,
+            ArrowStyle::Double,
+            ArrowStyle::Outline,
+            ArrowStyle::Bold,
+        ] {
+            assert_eq!(ArrowStyle::parse(style.as_str()), Some(style));
+            assert_eq!(style.pair(), format!("{} {}", style.down(), style.up()));
+        }
+    }
+
+    #[test]
+    fn network_counters_and_reader() {
+        let content = format!(
+            "Inter-|   Receive\n face |bytes packets\n{}",
+            net_dev_line("wlan0", 1000, 2000)
+        );
+        assert_eq!(parse_net_dev_counters(&content, "wlan0"), Some((1000, 2000)));
+        assert_eq!(parse_net_dev_counters(&content, "eth0"), None);
+        assert_eq!(
+            parse_net_dev_counters("wlan0: 1 2 3\n", "wlan0"),
+            None
+        );
+
+        let mut reader = NetworkReader::new();
+        assert!(reader.set_interface("wlan0"));
+        let mut line = net_dev_line("wlan0", 1000, 2000);
+        assert_eq!(reader.update_from_str_for(&line, "wlan0", 0.0), None);
+        line = net_dev_line("wlan0", 1250, 2875);
+        assert_eq!(
+            reader.update_from_str_for(&line, "wlan0", 1.0),
+            Some((2000.0, 7000.0))
+        );
+        assert_eq!(
+            reader.update_from_str_for(&line, "wlan0", 2.0),
+            Some((0.0, 0.0))
+        );
+
+        // Interface change resets the baseline.
+        let eth = net_dev_line("eth0", 500, 600);
+        assert_eq!(reader.update_from_str_for(&eth, "eth0", 3.0), None);
+        assert_eq!(
+            reader.update_from_str_for(&net_dev_line("eth0", 1500, 2600), "eth0", 4.0),
+            Some((8000.0, 16000.0))
+        );
+
+        // Counter decrease resets the baseline.
+        assert_eq!(
+            reader.update_from_str_for(&net_dev_line("eth0", 100, 100), "eth0", 5.0),
+            None
+        );
+        assert_eq!(
+            reader.update_from_str_for(&net_dev_line("eth0", 1100, 2100), "eth0", 6.0),
+            Some((8000.0, 16000.0))
+        );
+
+        // Missing interface resets, then starts a new baseline.
+        assert_eq!(reader.update_from_str_for(&line, "wlan0", 7.0), None);
+        assert_eq!(
+            reader.update_from_str_for(&net_dev_line("wlan0", 2000, 4125), "wlan0", 8.0),
+            Some((6000.0, 10000.0))
+        );
+
+        let tmp = TempDir::new();
+        let path = tmp.path().join("dev");
+        write(&path, &format!("{}", net_dev_line("wlan0", 100, 200)));
+        let mut file_reader = NetworkReader::new();
+        assert_eq!(file_reader.read_from(&path, "wlan0", 1.0), None);
+        write(&path, &format!("{}", net_dev_line("wlan0", 350, 1075)));
+        assert_eq!(
+            file_reader.read_from(&path, "wlan0", 2.0),
+            Some((2000.0, 7000.0))
+        );
+        assert_eq!(
+            file_reader.read_from(&tmp.path().join("missing"), "wlan0", 3.0),
+            None
+        );
+        let mut iface_reader = NetworkReader::new();
+        assert!(iface_reader.set_interface("wlan0"));
+        assert!(!iface_reader.set_interface("wlan0"));
+        assert!(iface_reader.set_interface("eth0"));
+    }
+
+    #[test]
+    fn network_formatting_and_arrows() {
+        let rates = Some((2_000_000.0, 7_000_000.0));
+        assert_eq!(
+            format_network_speed(rates, true, true, ArrowStyle::Classic),
+            "↓ 2.00 Mbit/s ↑ 7.00 Mbit/s"
+        );
+        assert_eq!(
+            format_network_speed(rates, true, false, ArrowStyle::Triangle),
+            "2.00 Mbit/s 7.00 Mbit/s"
+        );
+        assert_eq!(
+            format_network_speed(rates, false, true, ArrowStyle::Classic),
+            "↓ 2.00 ↑ 7.00"
+        );
+        assert_eq!(
+            format_network_speed(rates, false, false, ArrowStyle::Classic),
+            "2.00 7.00"
+        );
+        for (style, down, up) in [
+            (ArrowStyle::Classic, "↓", "↑"),
+            (ArrowStyle::Triangle, "▼", "▲"),
+            (ArrowStyle::Double, "⇓", "⇑"),
+            (ArrowStyle::Outline, "⇩", "⇧"),
+            (ArrowStyle::Bold, "⬇", "⬆"),
+        ] {
+            assert_eq!(
+                format_network_speed(rates, true, true, style),
+                format!("{} 2.00 Mbit/s {} 7.00 Mbit/s", down, up)
+            );
+        }
+        assert_eq!(
+            format_network_speed(Some((0.0, 0.0)), true, true, ArrowStyle::Classic),
+            "↓ 0.00 Mbit/s ↑ 0.00 Mbit/s"
+        );
+        assert_eq!(
+            format_network_speed(None, true, true, ArrowStyle::Classic),
+            "--"
+        );
+    }
+
+    #[test]
+    fn network_config_defaults_validation_and_serialization() {
+        let default = WidgetConfig::network_default();
+        assert_eq!(default.kind, WidgetType::Network);
+        assert!(default.network_show_unit);
+        assert!(default.network_arrows);
+        assert_eq!(default.network_arrow_style, ArrowStyle::Classic);
+        assert_eq!(default.normal_color, "#ffffff");
+        assert_eq!(default.font_size, 12);
+        assert!(!default.alert_enabled);
+        assert_eq!(default.network_interface, default_network_interface());
+        assert_eq!(Config::default().widgets.len(), 1);
+        assert_eq!(Config::default().widgets[0].kind, WidgetType::Temperature);
+
+        let data = serde_json::json!({
+            "widgets": [{
+                "type": "network",
+                "interface": "  wlan0 ",
+                "show_unit": false,
+                "arrows": false,
+                "arrow_style": "triangle",
+                "normal_color": "#112233",
+                "font_size": "16",
+                "threshold": 50,
+                "alert_color": "#ff0000",
+                "alert_enabled": true,
+                "text": "ignored",
+                "sensor": "auto",
+                "x": 10,
+                "y": 20,
+            }],
+        });
+        let cfg = normalize_config(&data);
+        assert_eq!(cfg.widgets.len(), 1);
+        let w = &cfg.widgets[0];
+        assert_eq!(w.kind, WidgetType::Network);
+        assert_eq!(w.network_interface, "wlan0");
+        assert!(!w.network_show_unit);
+        assert!(!w.network_arrows);
+        assert_eq!(w.network_arrow_style, ArrowStyle::Triangle);
+        assert_eq!(w.normal_color, "#112233");
+        assert_eq!(w.font_size, 16);
+        assert_eq!(w.threshold, 0.0);
+        assert!(!w.alert_enabled);
+        assert!(w.text.is_empty());
+        assert!(w.sensor.is_empty());
+        assert_eq!(w.custom_position(), Some((10, 20)));
+
+        let invalid = serde_json::json!({
+            "widgets": [{
+                "type": "network",
+                "interface": "bad/name",
+                "show_unit": "yes",
+                "arrows": "yes",
+                "arrow_style": "weird",
+                "normal_color": "bad",
+                "font_size": 99,
+            }],
+        });
+        let cfg = normalize_config(&invalid);
+        let w = &cfg.widgets[0];
+        assert_eq!(w.network_interface, default_network_interface());
+        assert!(w.network_show_unit);
+        assert!(w.network_arrows);
+        assert_eq!(w.network_arrow_style, ArrowStyle::Classic);
+        assert_eq!(w.normal_color, "#ffffff");
+        assert_eq!(w.font_size, 12);
+
+        let duplicates = serde_json::json!({
+            "widgets": [
+                {"type": "network", "show_unit": false},
+                {"type": "network", "show_unit": true},
+                {"type": "temperature"},
+            ],
+        });
+        let cfg = normalize_config(&duplicates);
+        assert_eq!(cfg.widgets.len(), 2);
+        assert_eq!(cfg.widgets[0].kind, WidgetType::Network);
+        assert!(!cfg.widgets[0].network_show_unit);
+        assert_eq!(cfg.widgets[1].kind, WidgetType::Temperature);
+
+        let tmp = TempDir::new();
+        let path = tmp.path().join("config.json");
+        let mut saved = Config::default();
+        saved.widgets = vec![WidgetConfig::network_default()];
+        saved.widgets[0].network_interface = "wlan0".to_string();
+        saved.widgets[0].network_show_unit = false;
+        saved.widgets[0].network_arrows = false;
+        saved.widgets[0].network_arrow_style = ArrowStyle::Bold;
+        saved.widgets[0].normal_color = "#123456".to_string();
+        saved.widgets[0].font_size = 18;
+        saved.widgets[0].x = Some(5);
+        saved.widgets[0].y = Some(6);
+        save_config(&path, &saved).unwrap();
+        let json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let keys: HashSet<&str> = json["widgets"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            HashSet::from([
+                "type",
+                "normal_color",
+                "font_size",
+                "interface",
+                "show_unit",
+                "arrows",
+                "arrow_style",
+                "x",
+                "y",
+            ])
+        );
+        assert_eq!(json["widgets"][0]["type"], "network");
+        assert_eq!(load_config(&path), saved);
+        let roundtrip = normalize_config(&serde_json::to_value(&saved).unwrap());
+        assert_eq!(roundtrip, saved);
     }
 
     #[test]

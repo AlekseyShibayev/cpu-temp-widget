@@ -4,6 +4,7 @@
 
 - Поведение виджета — `openspec/specs/widget-behavior/spec.md`
 - Датчики температуры — `openspec/specs/sensor-monitoring/spec.md`
+- Скорость сети — `openspec/specs/network-traffic-monitoring/spec.md`
 - Настройки — `openspec/specs/settings/spec.md`
 - Конфиг и файлы — `openspec/specs/config-storage/spec.md`
 - Автозапуск — `openspec/specs/autostart/spec.md`
