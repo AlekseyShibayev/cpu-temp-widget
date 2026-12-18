@@ -2135,19 +2135,102 @@ pub fn locale_is_russian(env: &HashMap<String, String>) -> bool {
 // --------------------------------------------------------------------------
 // Single instance lock / IPC paths
 
+pub const INSTANCE_DIR_NAME: &str = "health-widget";
+
 pub fn lock_directory(env: &HashMap<String, String>) -> PathBuf {
-    let uid = unsafe { libc::getuid() };
+    use std::os::unix::fs::MetadataExt;
+    let uid = unsafe { libc::geteuid() };
     if let Some(runtime) = env.get("XDG_RUNTIME_DIR") {
         if runtime.starts_with('/') {
-            if let Ok(meta) = fs::metadata(runtime) {
-                use std::os::unix::fs::MetadataExt;
-                if meta.is_dir() && meta.uid() == uid {
-                    return PathBuf::from(runtime);
+            let path = Path::new(runtime);
+            if let Ok(meta) = fs::symlink_metadata(path) {
+                if meta.is_dir()
+                    && meta.uid() == uid
+                    && meta.permissions().mode() & 0o7777 == 0o700
+                {
+                    return path.join(INSTANCE_DIR_NAME);
                 }
             }
         }
     }
-    home_dir(env).join(".cache").join("health-widget")
+    home_dir(env).join(".cache").join(INSTANCE_DIR_NAME)
+}
+
+fn check_instance_parent(parent: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(parent)?;
+    if !meta.file_type().is_dir()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.permissions().mode() & 0o022 != 0
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "instance parent directory must be owned and not writable by group or others",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_instance_parent(parent: &Path) -> std::io::Result<()> {
+    match check_instance_parent(parent) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => match fs::create_dir(parent) {
+            Ok(()) => {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+                check_instance_parent(parent)
+            }
+            Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                check_instance_parent(parent)
+            }
+            Err(create_err) => Err(create_err),
+        },
+        Err(err) => Err(err),
+    }
+}
+
+pub fn prepare_instance_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "instance directory has no parent",
+            )
+        })?;
+    ensure_instance_parent(parent)?;
+    match fs::create_dir(dir) {
+        Ok(()) => {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.permissions().mode() & 0o7777 != 0o700
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "instance directory must be a private directory owned by the current user",
+        ));
+    }
+    Ok(())
+}
+
+pub fn remove_stale_socket(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to remove non-socket path",
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 
@@ -2870,6 +2953,143 @@ mod tests {
         let (temp, sensor) = reader.read_temperature(selected, 106.0);
         assert_eq!(temp, Some(45.0));
         assert_eq!(sensor.unwrap().key, selected);
+    }
+
+    #[test]
+    fn instance_directory_is_private() {
+        let tmp = TempDir::new();
+        let dir = tmp.path().join("runtime/health-widget");
+        prepare_instance_dir(&dir).unwrap();
+        assert_eq!(
+            fs::metadata(tmp.path().join("runtime"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o7777,
+            0o700
+        );
+        prepare_instance_dir(&dir).unwrap();
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = prepare_instance_dir(&dir).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o770)).unwrap();
+        assert_eq!(
+            prepare_instance_dir(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o1700)).unwrap();
+        assert_eq!(
+            prepare_instance_dir(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        let target = tmp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(
+            prepare_instance_dir(&link).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(!target.join("health-widget").exists());
+
+        let symlink_parent = tmp.path().join("symlink-parent");
+        std::os::unix::fs::symlink(&target, &symlink_parent).unwrap();
+        assert_eq!(
+            prepare_instance_dir(&symlink_parent.join("health-widget"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(!target.join("health-widget").exists());
+
+        let file = tmp.path().join("file");
+        write(&file, "x");
+        assert_eq!(
+            prepare_instance_dir(&file).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn lock_directory_uses_private_subdirectory() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut env = HashMap::new();
+        env.insert("HOME".to_string(), tmp.path().display().to_string());
+        env.insert("XDG_RUNTIME_DIR".to_string(), runtime.display().to_string());
+        assert_eq!(lock_directory(&env), runtime.join("health-widget"));
+
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            lock_directory(&env),
+            tmp.path().join(".cache/health-widget")
+        );
+
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = tmp.path().join("runtime-link");
+        std::os::unix::fs::symlink(&runtime, &link).unwrap();
+        env.insert("XDG_RUNTIME_DIR".to_string(), link.display().to_string());
+        assert_eq!(
+            lock_directory(&env),
+            tmp.path().join(".cache/health-widget")
+        );
+    }
+
+    #[test]
+    fn stale_socket_removal_only_unlinks_sockets() {
+        let tmp = TempDir::new();
+        let socket = tmp.path().join("instance.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        drop(listener);
+        remove_stale_socket(&socket).unwrap();
+        assert!(!socket.exists());
+        remove_stale_socket(&socket).unwrap();
+
+        let file = tmp.path().join("file");
+        write(&file, "keep");
+        assert_eq!(
+            remove_stale_socket(&file).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
+
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(
+            remove_stale_socket(&link).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(fs::symlink_metadata(&link).is_ok());
+
+        let dangling = tmp.path().join("dangling");
+        std::os::unix::fs::symlink(tmp.path().join("missing"), &dangling).unwrap();
+        assert_eq!(
+            remove_stale_socket(&dangling).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+
+        let dir = tmp.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(
+            remove_stale_socket(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(dir.is_dir());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
     }
 
     #[test]
