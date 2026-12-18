@@ -93,7 +93,7 @@ strings! {
         "Показывать единицы измерения",
         "Show units of measurement"
     ),
-    NETWORK_ARROWS_LABEL => ("Стрелки", "Arrows"),
+    NETWORK_ARROWS_LABEL => ("Показывать стрелки", "Show arrows"),
     NETWORK_ARROW_STYLE_LABEL => ("Вид стрелок", "Arrow style"),
     NETWORK_NO_INTERFACES => ("Нет доступных интерфейсов", "No available interfaces"),
     NETWORK_INTERFACE_WIFI => ("Wi-Fi", "Wi-Fi"),
@@ -6018,7 +6018,8 @@ mod tests {
         assert_eq!(NETWORK_INTERFACE_LABEL.ru, "Интерфейс");
         assert_eq!(NETWORK_SHOW_UNIT_LABEL.ru, "Показывать единицы измерения");
         assert_eq!(NETWORK_SHOW_UNIT_LABEL.en, "Show units of measurement");
-        assert_eq!(NETWORK_ARROWS_LABEL.en, "Arrows");
+        assert_eq!(NETWORK_ARROWS_LABEL.ru, "Показывать стрелки");
+        assert_eq!(NETWORK_ARROWS_LABEL.en, "Show arrows");
         assert_eq!(NETWORK_ARROW_STYLE_LABEL.ru, "Вид стрелок");
         assert_eq!(NETWORK_NO_INTERFACES.en, "No available interfaces");
 
