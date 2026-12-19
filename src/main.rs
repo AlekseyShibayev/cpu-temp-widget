@@ -286,7 +286,6 @@ struct WidgetState {
     last_network_rates: Option<(f64, f64)>,
     last_text: String,
     alert: bool,
-    focused: bool,
     dragging: bool,
     drag_moved: bool,
     drag_start: (i32, i32),
@@ -809,8 +808,7 @@ impl App {
             | EventMask::KEY_PRESS
             | EventMask::BUTTON_PRESS
             | EventMask::BUTTON_RELEASE
-            | EventMask::POINTER_MOTION
-            | EventMask::FOCUS_CHANGE;
+            | EventMask::POINTER_MOTION;
         let (win, gc, depth) =
             self.create_window(0, 0, width, height, false, self.use_argb, events);
         self.set_wm_props(
@@ -834,7 +832,6 @@ impl App {
             last_network_rates: None,
             last_text: initial_text,
             alert: false,
-            focused: false,
             dragging: false,
             drag_moved: false,
             drag_start: (0, 0),
@@ -995,13 +992,12 @@ impl App {
         let width = size.width.ceil().max(1.0) as u32 + 6;
         let height = size.height.ceil().max(1.0) as u32 + 4;
         let size_changed = width != widget.width || height != widget.height;
-        let (win, gc, depth, argb, alert, focused, dragging) = (
+        let (win, gc, depth, argb, alert, dragging) = (
             widget.win,
             widget.gc,
             widget.depth,
             widget.argb,
             widget.alert,
-            widget.focused,
             widget.dragging,
         );
         if size_changed {
@@ -1015,17 +1011,6 @@ impl App {
         let mut canvas = Canvas::new(width, height);
         if !argb {
             canvas.fill(Color::rgb(0, 0, 0));
-        }
-        if focused {
-            canvas.rounded_rect_ring(
-                0,
-                0,
-                width as i32,
-                height as i32,
-                4.0,
-                1.0,
-                Color::rgb(255, 255, 255),
-            );
         }
         let color = if alert {
             Color::from_hex(&wc.alert_color)
@@ -5579,17 +5564,8 @@ impl App {
             Event::ButtonRelease(e) => self.handle_button_release(e.event, &e),
             Event::MotionNotify(e) => self.handle_motion(e.event, &e),
             Event::KeyPress(e) => self.handle_key(e.event, &e),
-            Event::FocusIn(e) => {
-                if let Some(idx) = self.widgets.iter().position(|w| w.win == e.event) {
-                    self.widgets[idx].focused = true;
-                    self.redraw_widget(idx);
-                }
-            }
             Event::FocusOut(e) => {
-                if let Some(idx) = self.widgets.iter().position(|w| w.win == e.event) {
-                    self.widgets[idx].focused = false;
-                    self.redraw_widget(idx);
-                } else if self.settings.as_ref().is_some_and(|s| s.win == e.event) {
+                if self.settings.as_ref().is_some_and(|s| s.win == e.event) {
                     let active = self.settings.as_ref().is_some_and(|s| s.active.is_some());
                     if active {
                         let now = self.start.elapsed().as_secs_f64();
